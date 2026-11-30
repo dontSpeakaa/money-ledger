@@ -5,9 +5,16 @@ import {
   buildReview,
   buildSystemPrompt,
   daysInMonth,
+  listTrips,
   monthKeyOf,
   runTool,
-} from './ai-tools.js?v=9';
+  setTripStore,
+} from './ai-tools.js?v=11';
+import { AI_PROVIDERS } from './ai-providers.js?v=11';
+import { parseSwVersion, versionState } from './version.js?v=11';
+
+// 版本号来自页面上的 ?v=，和 sw.js 的缓存名是同一个数字。
+const ASSET_VERSION = Number(new URL(import.meta.url).searchParams.get('v')) || 0;
 
 // MONEY_MODE 由构建脚本注入：'local' 表示纯手机模式（数据存本机 IndexedDB），
 // 'server' 或未定义表示连后端。也支持 ?local=1 临时切换，方便在服务器上试本地模式。
@@ -15,6 +22,13 @@ const LOCAL_MODE =
   window.MONEY_MODE === 'local' ||
   new URLSearchParams(location.search).get('local') === '1';
 let localApi = null;
+
+// 行程（旅游 / 出差）只有名字和起止日期，存在本机就够了，不占账本接口。
+const TRIP_KEY = LOCAL_MODE ? 'money_trips_v1_local' : 'money_trips_v1';
+setTripStore({
+  load: () => JSON.parse(localStorage.getItem(TRIP_KEY) || '[]'),
+  save: (list) => localStorage.setItem(TRIP_KEY, JSON.stringify(list)),
+});
 
 // 刷新时不要让浏览器恢复上次的滚动位置，对话页自己决定停在哪（最下面）。
 try {
@@ -29,7 +43,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=9').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=11').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -497,18 +511,6 @@ function renderStats() {
 
 function renderSettings() {
   const active = state.accounts.filter((a) => !a.archived);
-  const archived = state.accounts.filter((a) => a.archived);
-  $('#settings-accounts').innerHTML =
-    [...active, ...archived]
-      .map((a) => {
-        const t = ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.other;
-        return `<div class="account-row">
-          <div class="name"><span class="acct-icon">${t.icon}</span>
-            <span>${esc(a.name)}<br><span class="badge">${t.label}${a.archived ? ' · 已隐藏' : ''}</span></span></div>
-          <div class="balance ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</div>
-        </div>`;
-      })
-      .join('') || '<div class="empty">还没有账户。</div>';
 
   $('#settings-categories').innerHTML = state.categories
     .map(
@@ -531,6 +533,7 @@ function navigate(view) {
   const isChat = view === 'chat';
   document.body.classList.toggle('chat-active', isChat);
   $('#chat-composer')?.classList.toggle('hidden', !isChat);
+  if (view === 'settings') checkVersion();
   if (isChat) {
     renderChat();
   } else {
@@ -570,18 +573,56 @@ const CHAT_KEY = LOCAL_MODE ? 'money_chat_v1_local' : 'money_chat_v1';
 const MAX_CONTEXT = 20;      // 每次带给模型的历史条数
 const MAX_TOOL_ROUNDS = 6;   // 一轮对话里最多让模型连续调几次工具
 
-const AI_PRESETS = [
-  { label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: '通义千问', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { label: 'Moonshot', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
-  { label: '智谱', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+// 服务商清单在 ai-providers.js，设置页的小窗口照着渲染。
+const PROVIDER_GROUPS = [
+  ['free', '🆓 免费（注册就能用，有额度限制）'],
+  ['paid', '💳 收费（更稳、更聪明）'],
 ];
+
+function providerRowHtml(group, p, index) {
+  return `<div class="prov-row" data-provider="${group}:${index}">
+    <div class="prov-main">
+      <strong>${esc(p.name)}</strong>
+      <span class="prov-note">${esc(p.note)}</span>
+    </div>
+    <div class="prov-side">
+      <span class="prov-model">${esc(p.model)}</span>
+      <a class="prov-key" href="${esc(p.key_url)}" target="_blank" rel="noreferrer">拿 Key</a>
+    </div>
+  </div>`;
+}
+
+function openProviderSheet() {
+  openSheet(`
+    <h3 class="sheet-title">选服务商</h3>
+    <p class="sheet-sub">点一个自动填好地址和模型，你只要贴自己的 Key。</p>
+    ${PROVIDER_GROUPS.map(
+      ([group, title]) => `<div class="prov-group">
+        <div class="prov-head">${title}</div>
+        ${AI_PROVIDERS[group].map((p, i) => providerRowHtml(group, p, i)).join('')}
+      </div>`,
+    ).join('')}
+    <p class="muted small" style="margin-top:14px">
+      免费额度和模型名由服务商随时调整；哪天用不了，就在上面「模型」那一栏改成官网现在写的名字。
+    </p>
+    <button class="btn ghost block" data-sheet-close style="margin-top:10px">关闭</button>
+  `);
+}
+
+function applyProvider(p) {
+  $('#ai-base').value = p.base_url;
+  $('#ai-model').value = p.model;
+  $('#ai-provider-note').textContent = `当前：${p.name}（${p.model}）`;
+  closeSheet();
+  $('#ai-key').focus();
+  toast(`已填好 ${p.name}，贴上 Key 再点保存`);
+}
 
 const CHAT_SUGGESTIONS = [
   '午饭 38，地铁 6 块',
   '今天花了多少？',
   '这个月怎么花多了？',
+  '我周六去旅游了',
   '工资到账 12000',
   '我有一张招行卡，余额 12000',
 ];
@@ -670,6 +711,7 @@ const barWidth = (value, max) => Math.max(6, Math.round((Math.abs(value) / (max 
 
 function insightCardHtml(card) {
   if (!card) return '';
+  if (card.type === 'trip') return tripCardHtml(card);
   return card.type === 'review' ? reviewCardHtml(card) : compareCardHtml(card);
 }
 
@@ -744,6 +786,43 @@ function reviewCardHtml(r) {
   </div>`;
 }
 
+// ------------------------------------------------------------- 行程卡片
+
+const shortDate = (date) => {
+  const d = String(date || '');
+  return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+};
+
+function tripCardHtml(t) {
+  const when = t.ongoing
+    ? `${shortDate(t.start)} 起 · 第 ${t.days} 天`
+    : `${shortDate(t.start)}–${shortDate(t.end)} · ${t.days} 天`;
+  const bits = [`日均 ${money(t.avg_per_day)}`];
+  if (t.biggest) bits.push(`最大一笔 ${t.biggest.category} ${money(t.biggest.amount)}`);
+  if (t.active_days) bits.push(`${t.active_days} 天有支出`);
+  const max = Math.max(...t.categories.map((c) => c.share), 1);
+  const rows = t.categories
+    .slice(0, 4)
+    .map(
+      (c) => `<button class="insight-row" data-trip-id="${esc(t.id)}" data-trip-category="${esc(c.category)}">
+        <span class="ir-name">${categoryIcon(c.category)} ${esc(c.category)}</span>
+        <span class="ir-bar"><i style="width:${barWidth(c.share, max)}%"></i></span>
+        <span class="ir-val">${money(c.spent)}</span>
+      </button>`,
+    )
+    .join('');
+  return `<div class="insight trip">
+    <div class="insight-top">
+      <span class="insight-tag">✈️ ${esc(t.name)}之旅${t.ongoing ? ' · 进行中' : ''}</span>
+      <span class="insight-when">${esc(when)}</span>
+    </div>
+    <div class="insight-headline">一共花了 ${money(t.total)}</div>
+    <p class="insight-sub">${esc(bits.join(' · '))}</p>
+    ${rows ? `<div class="insight-rows">${rows}</div>` : '<p class="insight-sub">这趟还没有支出记录</p>'}
+    <button class="btn ghost block insight-more" data-trip-id="${esc(t.id)}">看这趟的流水</button>
+  </div>`;
+}
+
 // --------------------------------------------------- 消费侦探：流水弹层
 
 function openSheet(html) {
@@ -808,6 +887,45 @@ async function openTxSheet({ month, category = null, compare = false }) {
     }</p>
     ${group(month, pick(curRows, month))}
     ${compare ? group(previousMonth, pick(prevRows, previousMonth)) : ''}
+    <button class="btn ghost block" data-sheet-close style="margin-top:14px">关闭</button>
+  `);
+}
+
+/** 一趟行程的流水：按起止日期取，转账不算。 */
+async function openTripSheet({ tripId, category = null }) {
+  const trip = listTrips().find((t) => t.id === tripId);
+  if (!trip) return;
+  const start = trip.start;
+  const end = trip.end || todayStr();
+  const title = category || `${trip.name}之旅`;
+  openSheet(`<h3 class="sheet-title">${esc(title)}</h3><p class="sheet-sub">正在算…</p>`);
+
+  const months = [];
+  for (let m = monthKeyOf(start); m <= monthKeyOf(end) && months.length < 24; m = shiftMonth(m, 1)) {
+    months.push(m);
+  }
+  const lists = await Promise.all(months.map((m) => monthRows(m)));
+  const rows = lists
+    .flat()
+    .filter(
+      (t) =>
+        t.date >= start &&
+        t.date <= end &&
+        Number(t.amount) < 0 &&
+        t.category !== '转账' &&
+        (!category || t.category === category),
+    )
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  const total = rows.reduce((s, t) => s - t.amount, 0);
+
+  openSheet(`
+    <h3 class="sheet-title">${esc(title)}</h3>
+    <p class="sheet-sub">${esc(trip.name)}之旅 · ${esc(shortDate(start))}${trip.end ? `–${esc(shortDate(end))}` : ' 起至今'}</p>
+    <div class="cmp-group">
+      <div class="cmp-head"><span>${category ? esc(category) : '全部支出'}</span><span>${money(total)} · ${rows.length} 笔</span></div>
+      <div class="cmp-list">${rows.length ? rows.slice(0, 100).map(txRow).join('') : '<div class="empty">这趟还没有记录</div>'}</div>
+      ${rows.length > 100 ? `<p class="sheet-sub">还有 ${rows.length - 100} 笔没列出</p>` : ''}
+    </div>
     <button class="btn ghost block" data-sheet-close style="margin-top:14px">关闭</button>
   `);
 }
@@ -1041,6 +1159,13 @@ $('#chat-log').addEventListener('click', (e) => {
       compare: true,
     });
   }
+  const trip = e.target.closest('[data-trip-id]');
+  if (trip) {
+    return openTripSheet({
+      tripId: trip.dataset.tripId,
+      category: trip.dataset.tripCategory || null,
+    });
+  }
   const rev = e.target.closest('[data-review-month]');
   if (rev) {
     const category = rev.dataset.reviewCategory || null;
@@ -1205,20 +1330,65 @@ $('#btn-chat-mic').onclick = () => {
 // 不支持录音的浏览器（例如老版 iOS）干脆不显示麦克风，免得点了没反应。
 if (!micSupported()) $('#btn-chat-mic')?.classList.add('hidden');
 
+// ------------------------------------------------------------------ 版本信息
+
+/** 当前页面版本（来自 ?v=）对 仓库里 sw.js 的版本，判断手机端是不是最新。 */
+async function checkVersion() {
+  $('#ver-current').textContent = ASSET_VERSION ? `v${ASSET_VERSION}` : '未知';
+  let latest = 0;
+  try {
+    // 带时间戳绕开缓存，问一次线上真正的 sw.js。
+    const res = await fetch(`sw.js?ts=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) latest = parseSwVersion(await res.text());
+  } catch {
+    /* 离线：latest 留 0，界面提示查不到 */
+  }
+  const s = versionState({ current: ASSET_VERSION, latest });
+  $('#ver-latest').textContent = latest ? `v${latest}` : '查不到';
+  const hint = $('#ver-hint');
+  hint.textContent = s.hint;
+  hint.className = `muted small ${s.status === 'stale' ? 'neg' : s.status === 'current' ? 'pos' : ''}`;
+  $('#btn-force-update').classList.toggle('hidden', s.status !== 'stale');
+  return s;
+}
+
+/** 清掉 Service Worker 的缓存再刷新，手机上就会拿到新版本。 */
+async function forceUpdate() {
+  const btn = $('#btn-force-update');
+  btn.disabled = true;
+  btn.textContent = '更新中…';
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    await reg?.update();
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    /* 清不掉也照样刷新一次 */
+  }
+  location.reload();
+}
+
+$('#btn-check-version').onclick = async () => {
+  const s = await checkVersion();
+  if (s.status === 'current') toast('已是最新');
+  if (s.status === 'stale') toast('有新版本，点「立即更新」', 4000);
+};
+$('#btn-force-update').onclick = () => forceUpdate();
+
 // --------------------------------------------------------------- AI 接口配置
 
-$('#ai-presets').innerHTML = AI_PRESETS.map(
-  (p) => `<button class="chip" data-preset="${esc(p.label)}">${esc(p.label)}</button>`,
-).join('');
+$('#btn-ai-providers').onclick = () => openProviderSheet();
 
-$('#ai-presets').addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-preset]');
-  if (!btn) return;
-  const preset = AI_PRESETS.find((p) => p.label === btn.dataset.preset);
-  if (!preset) return;
-  $('#ai-base').value = preset.base_url;
-  $('#ai-model').value = preset.model;
-  $('#ai-key').focus();
+document.addEventListener('click', (e) => {
+  // 「拿 Key」是外链，别让整行点击把它吞掉。
+  if (e.target.closest('.prov-key')) return;
+  const row = e.target.closest('[data-provider]');
+  if (!row) return;
+  const [group, index] = row.dataset.provider.split(':');
+  const p = AI_PROVIDERS[group]?.[Number(index)];
+  if (p) applyProvider(p);
 });
 
 $('#btn-ai-save').onclick = async () => {

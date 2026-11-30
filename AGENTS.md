@@ -46,6 +46,11 @@ npm run make-icons # 重新生成 PWA 图标
   跑同一份代码，才能在没有浏览器的情况下测真实路径。
 - `public/local-api.js` — 本地模式的后端（`createLocalApi(driver)`），driver 可换：
   浏览器用 `idbDriver`（IndexedDB），node 测试用 `memoryDriver`。
+- `public/ai-providers.js` — 设置页「选服务商」的免费 / 收费清单（`AI_PROVIDERS`）。
+  纯数据，每项必须有 `name / base_url / model / note / key_url`，`ai-test` 会校验字段齐全、
+  地址是 https。**只收 OpenAI 兼容且支持 function calling 的接口**，否则记不了账。
+- `public/version.js` — `parseSwVersion`（从 sw.js 源码读版本号）、`versionState`
+  （当前 vs 仓库最新 → `current / stale / ahead / unknown`）。纯函数，设置页和测试共用。
 - `scripts/ai-test.mjs` — AI 工具 + 配置接口测试。只有「服务商 HTTP 响应」是 stub
   （`globalThis.fetch`），其余走真实业务逻辑。
 - `scripts/contract-test.mjs` — 服务端 vs 本地模式的返回结构对比。
@@ -93,6 +98,31 @@ npm run make-icons # 重新生成 PWA 图标
 - 卡片上的点击：分类 → `openTxSheet`（两期流水，按分类过滤）；「看整月流水」→ `gotoMonth`。
   弹层是 `#sheet`（`index.html`），点背景或「关闭」收起。
 
+## 行程账本的约定
+
+- 一趟行程 = `{ id, name, start, end|null }`，`end` 为空表示进行中（算到今天）。
+  存在 `localStorage` 的 `money_trips_v1(_local)`，通过 `setTripStore({ load, save })`
+  注入 `ai-tools.js`；**不要**给 `transactions` 加字段，也不新增后端接口。
+- 归属按日期算：行程起止日期之间的支出（`amount < 0`，`category !== '转账'`）。
+  `buildTripReport` 是纯函数，AI 工具和卡片共用，改口径只改这一处。
+- 三个工具：`start_trip`（开一趟，若已有进行中的会把它收尾到前一天）、
+  `end_trip`（收尾并出卡）、`trip_report`（按名字或默认最近/进行中的一趟出卡）。
+  返回 `card: { type: 'trip', ...report }`，`chatMessageHtml` 用 `tripCardHtml` 渲染。
+- 卡片点击：分类 → `openTripSheet({ tripId, category })`；「看这趟的流水」→ 同函数不带分类。
+- 行程期间记账时，`record_transaction` 的摘要会补一句「已算进「X」之旅」，别在别处再拼一遍。
+
+## 设置页的约定
+
+- 设置里**不放账户管理**：账户余额在「总览」看，改余额靠对话（AI 的 `create_account` /
+  `adjust_balance`）。导入要选账户，所以 `#import-account` 仍然从 `state.accounts` 渲染。
+- 「AI 接口」卡片：`#btn-ai-providers` 打开底部小窗口（`openSheet`），分「免费 / 收费」两组，
+  点一行 = 填 `#ai-base` + `#ai-model` + 提示当前服务商。行内「拿 Key」是外链，
+  全局 click 处理里先 `if (e.target.closest('.prov-key')) return;` 放行，否则会被整行点击吞掉。
+- 「版本」卡片：当前版本取 `new URL(import.meta.url).searchParams.get('v')`（即 `?v=N`），
+  仓库最新版 `fetch('sw.js?ts=' + Date.now(), {cache:'no-store'})` 再 `parseSwVersion`。
+  带时间戳是为了绕开 Service Worker 的缓存匹配。仓库更新 → 出现「立即更新」，
+  它会 `registration.update()` + 删掉所有 cache + `location.reload()`。
+
 ## 注意事项
 
 - 删除数据库时必须同时删掉 `-wal` 和 `-shm`，否则新库会被旧 WAL 干扰（见 `scripts/reset.js`）。
@@ -113,10 +143,14 @@ npm run make-icons # 重新生成 PWA 图标
   手机上出现「旧 index.html + 新 app.js」，`navigate('chat')` 拿不到 `#chat-composer` 直接抛错，
   页面永远停在启动页（只显示「我的账本」）。
 
-发版时**必须同时**改这几处的版本号：`public/index.html`（`styles.css?v=` / `app.js?v=`）、
-`public/app.js` 顶部两个 `import ...?v=`、`public/sw.js` 的 `SHELL` 与 `CACHE`、
-`scripts/build-static.js` 里的替换字符串与内联 SW 的 `SHELL` / `CACHE`，最后跑
-`npm run build:static` 重新生成 `docs/`。
+发版时**只用一个数字 N，同时改这几处**：`public/index.html`（`styles.css?v=N` / `app.js?v=N`）、
+`public/app.js` 顶部的 `import ...?v=N`、`public/sw.js` 的 `SHELL` 与 `CACHE = 'money-shell-vN'`、
+`scripts/build-static.js` 里的替换字符串与内联 SW 的 `SHELL` / `CACHE = 'money-local-vN'`，
+最后跑 `npm run build:static` 重新生成 `docs/`。
+
+三处必须是同一个数字：设置页的「版本」卡片拿 `?v=N` 和线上 `sw.js` 里的 `money-*-vN` 比对，
+数字不同就说明手机端落后了。`ai-test.mjs` 第 12 组会直接读文件校验这三处一致，
+改版本号漏了哪一处测试会红。
 
 对话页是整页滚动的，进入对话（启动、切回标签、刷新）都要停在最下面：
 `renderChat()` 末尾调 `scrollChatToBottom()`（滚窗口，分几拍补偿排版抖动），

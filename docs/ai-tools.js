@@ -113,6 +113,55 @@ export const AI_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'start_trip',
+      description:
+        '开始一趟行程（旅游、出差、回老家）。用户说「这周六去云南旅游」「我出去玩了」时调用，之后这期间的支出都会算进这趟。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '行程名字，例如「云南」「三亚」；没说地点就用「旅行」' },
+          start: {
+            type: 'string',
+            description: 'YYYY-MM-DD；用户说「这周六」就换算成具体日期，没提就从今天算',
+          },
+          end: { type: 'string', description: 'YYYY-MM-DD；只有用户明确说了结束日期才填，否则留空' },
+        },
+        required: ['name'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'end_trip',
+      description:
+        '结束当前行程。用户说「旅游结束了」「我回来了」时调用，会顺便算出这趟花了多少并弹一张卡。',
+      parameters: {
+        type: 'object',
+        properties: {
+          end: { type: 'string', description: 'YYYY-MM-DD，留空表示今天结束' },
+          name: { type: 'string', description: '行程名字，留空表示正在进行的这趟' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'trip_report',
+      description:
+        '算一趟行程一共花了多少钱（总额、日均、最大一笔、分类占比），会弹一张行程卡。用户问「这趟旅游花了多少」时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '行程名字；留空表示正在进行的或最近的一趟' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'list_transactions',
       description: '按月份 / 关键词 / 分类 / 账户查流水。',
       parameters: {
@@ -256,6 +305,15 @@ export function buildSystemPrompt({ accounts = [], categories = [], today } = {}
         )
         .join('\n')
     : '- 还没有账户（用户第一次提到账户时用 create_account 建一个）';
+  const recentTrips = [...listTrips()]
+    .sort((a, b) => String(b.start).localeCompare(String(a.start)))
+    .slice(0, 3);
+  const tripLines = recentTrips.length
+    ? recentTrips
+        .map((t) => `- ${t.name}（${t.start}${t.end ? ` 到 ${t.end}` : ' 起，进行中'}）`)
+        .join('\n')
+    : '- 没有记录过行程（用户说要出去玩时用 start_trip 开一趟）';
+
   const byKind = (kind) =>
     categories
       .filter((c) => (c.kind || 'expense') === kind)
@@ -268,6 +326,9 @@ export function buildSystemPrompt({ accounts = [], categories = [], today } = {}
     '',
     '## 用户当前的账户',
     accountLines,
+    '',
+    '## 当前行程',
+    tripLines,
     '',
     '## 可选分类',
     `支出：${byKind('expense')}`,
@@ -284,7 +345,10 @@ export function buildSystemPrompt({ accounts = [], categories = [], today } = {}
     '8. 记完账用一两句话确认：分类、金额、账户。不要输出 JSON，不要复述规则。',
     '9. 用户问「这个月怎么花多了」「哪里花超了」时调用 analyze_spending，照返回的数字说，不要自己编原因。',
     '10. 用户说「复盘」「总结一下」时调用 month_review；只念卡上的重点，别再列一遍流水。',
-    '11. 与记账无关的问题简短回答即可。',
+    '11. 用户说要去旅游 / 出差 / 回老家（「这周六去云南」「我出去玩了」）时调用 start_trip；没说结束日期就别填 end。',
+    '12. 用户说行程结束（「旅游结束了」「我回来了」）时调用 end_trip，把卡上的总额念出来。',
+    '13. 用户问「这趟旅游花了多少」时调用 trip_report；只念重点，别再列一遍流水。',
+    '14. 与记账无关的问题简短回答即可。',
   ].join('\n');
 }
 
@@ -362,8 +426,11 @@ async function recordTransaction(args, call, today) {
     });
   }
   const parts = done.map((d) => `${d.category} ${fmtSigned(d.amount)}（${d.account}）`);
+  const trip = findActiveTrip(today);
+  const inTrip =
+    trip && done.some((d) => d.date >= trip.start && d.date <= (trip.end || today));
   const summary = done.length
-    ? `已记 ${done.length} 笔：${parts.join('、')}`
+    ? `已记 ${done.length} 笔：${parts.join('、')}${inTrip ? `（已算进「${trip.name}」之旅）` : ''}`
     : '没有记成功';
   return {
     ok: done.length > 0,
@@ -734,6 +801,129 @@ export function buildReview({ month, transactions = [], previous = [], throughDa
   };
 }
 
+// ---------------------------------------------------------------- 行程账本
+//
+// 一趟行程 = 名字 + 起止日期。算钱时按日期区间取流水，所以不用给流水加字段、
+// 也不新增后端接口，服务器模式和纯手机模式算出来完全一样。
+// 行程本身存在 setTripStore 注入的存储里（浏览器是 localStorage），不碰账本数据。
+
+let tripStore = null;
+
+/** app.js 注入 { load(), save(list) }；测试里注入内存实现。 */
+export function setTripStore(store) {
+  tripStore =
+    store && typeof store.load === 'function' && typeof store.save === 'function' ? store : null;
+}
+
+export function listTrips() {
+  try {
+    const list = tripStore?.load();
+    return Array.isArray(list) ? list.filter((t) => t && t.start) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistTrips(list) {
+  try {
+    tripStore?.save(list);
+  } catch {
+    /* 存不下也不影响算账 */
+  }
+}
+
+const shiftDate = (date, delta) =>
+  new Date(Date.parse(`${date}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
+
+export function findActiveTrip(today = isoToday()) {
+  return listTrips().find((t) => !t.end && t.start <= today) || null;
+}
+
+function latestTrip(trips) {
+  return [...trips].sort((a, b) => String(b.start).localeCompare(String(a.start)))[0] || null;
+}
+
+function findTripByName(trips, name) {
+  const needle = String(name || '').trim().toLowerCase();
+  if (!needle) return null;
+  return (
+    trips.find((t) => String(t.name).toLowerCase() === needle) ||
+    trips.find((t) => String(t.name).toLowerCase().includes(needle)) ||
+    trips.find((t) => needle.includes(String(t.name).toLowerCase())) ||
+    null
+  );
+}
+
+/** 行程天数（含首尾）；进行中的算到今天。 */
+export function tripDays(trip, today = isoToday()) {
+  const end = trip.end || today;
+  const ms = Date.parse(`${end}T00:00:00Z`) - Date.parse(`${trip.start}T00:00:00Z`);
+  return ms >= 0 ? Math.round(ms / 86400000) + 1 : 1;
+}
+
+/** 这趟的账：按日期区间取支出，转账不算。卡片和 AI 共用这一份。 */
+export function buildTripReport({ trip, transactions = [], today = isoToday() } = {}) {
+  const start = trip.start;
+  const end = trip.end || today;
+  const byCategory = new Map();
+  const days = new Set();
+  let total = 0;
+  let count = 0;
+  let biggest = null;
+
+  for (const t of transactions || []) {
+    const amount = Number(t.amount) || 0;
+    if (amount >= 0 || t.category === '转账') continue;
+    if (String(t.date) < start || String(t.date) > end) continue;
+    const spent = round2(-amount);
+    total = round2(total + spent);
+    count += 1;
+    days.add(t.date);
+    const cur = byCategory.get(t.category) || { spent: 0, count: 0 };
+    cur.spent = round2(cur.spent + spent);
+    cur.count += 1;
+    byCategory.set(t.category, cur);
+    if (!biggest || spent > biggest.amount) {
+      biggest = { date: t.date, category: t.category, note: t.note || '', amount: spent };
+    }
+  }
+
+  const categories = [...byCategory.entries()]
+    .map(([category, v]) => ({
+      category,
+      spent: v.spent,
+      count: v.count,
+      share: total ? round2((v.spent / total) * 100) : 0,
+    }))
+    .sort((a, b) => b.spent - a.spent);
+
+  const tripDayCount = tripDays(trip, today);
+  return {
+    id: trip.id,
+    name: trip.name,
+    start,
+    end,
+    ongoing: !trip.end,
+    days: tripDayCount,
+    active_days: days.size,
+    total,
+    count,
+    avg_per_day: round2(total / tripDayCount),
+    biggest,
+    categories,
+  };
+}
+
+async function rowsBetween(call, start, end) {
+  const months = [];
+  const last = monthKeyOf(end);
+  for (let m = monthKeyOf(start); m <= last && months.length < 24; m = shiftMonthKey(m, 1)) {
+    months.push(m);
+  }
+  const lists = await Promise.all(months.map((m) => monthRows(call, m)));
+  return lists.flat().filter((t) => t.date >= start && t.date <= end);
+}
+
 async function monthRows(call, month) {
   const data = await call(`/api/transactions?month=${month}&limit=2000`);
   return data.transactions || [];
@@ -835,6 +1025,111 @@ async function monthReview(args, call, today) {
   };
 }
 
+async function tripReportFor(trip, call, today) {
+  const rows = await rowsBetween(call, trip.start, trip.end || today);
+  return buildTripReport({ trip, transactions: rows, today });
+}
+
+async function startTrip(args, call, today) {
+  const name = String(args.name || '').trim() || '旅行';
+  const start = normalizeDate(args.start, today);
+  const endRaw = args.end ? normalizeDate(args.end, today) : null;
+  const end = endRaw && endRaw >= start ? endRaw : null;
+  const trips = listTrips();
+
+  let closedNote = '';
+  const active = findActiveTrip(today);
+  if (active) {
+    const dayBefore = shiftDate(start, -1);
+    active.end = dayBefore >= active.start ? dayBefore : active.start;
+    closedNote = `；上一趟「${active.name}」记到 ${active.end}`;
+  }
+
+  const trip = {
+    id: `trip_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    start,
+    end,
+  };
+  trips.push(trip);
+  persistTrips(trips);
+
+  if (trip.end) {
+    const report = await tripReportFor(trip, call, today);
+    return {
+      ok: true,
+      mutated: true,
+      receipt: false,
+      summary: `记下「${name}」：${report.days} 天一共花了 ${fmt(report.total)}${closedNote}`,
+      card: { type: 'trip', ...report },
+    };
+  }
+  return {
+    ok: true,
+    mutated: true,
+    summary: `「${name}」开始了（${start} 起），这期间的支出都会算进这趟${closedNote}`,
+    trip: { id: trip.id, name, start, end: null },
+  };
+}
+
+async function endTrip(args, call, today) {
+  const trips = listTrips();
+  const trip =
+    findActiveTrip(today) ||
+    (args.name ? findTripByName(trips, args.name) : null) ||
+    latestTrip(trips);
+  if (!trip) {
+    return { ok: false, summary: '现在没有进行中的行程，先说一句「我周六去云南旅游」再结束。' };
+  }
+  if (!trip.end) {
+    const end = normalizeDate(args.end, today);
+    trip.end = end >= trip.start ? end : today;
+  }
+  persistTrips(trips);
+  const report = await tripReportFor(trip, call, today);
+  return {
+    ok: true,
+    mutated: true,
+    receipt: false,
+    summary: report.count
+      ? `「${trip.name}」结束：${report.days} 天花了 ${fmt(report.total)}，${report.count} 笔`
+      : `「${trip.name}」结束：这趟没有支出记录`,
+    card: { type: 'trip', ...report },
+  };
+}
+
+async function tripReport(args, call, today) {
+  const trips = listTrips();
+  const name = String(args.name || '').trim();
+  if (!trips.length) {
+    return {
+      ok: true,
+      summary: '还没有记录过行程。说一句「我周六去云南旅游」就能开始记一趟。',
+      card: null,
+    };
+  }
+  const trip = name ? findTripByName(trips, name) : findActiveTrip(today) || latestTrip(trips);
+  if (!trip) {
+    return { ok: true, summary: `没找到叫「${name}」的行程。`, card: null };
+  }
+  const report = await tripReportFor(trip, call, today);
+  const when = report.ongoing
+    ? `${report.start} 起第 ${report.days} 天`
+    : `${report.start} 到 ${report.end}，${report.days} 天`;
+  const top = report.categories
+    .slice(0, 3)
+    .map((c) => `${c.category} ${fmt(c.spent)}`)
+    .join('、');
+  return {
+    ok: true,
+    receipt: false,
+    summary: report.count
+      ? `「${report.name}」${when}一共花了 ${fmt(report.total)}，${report.count} 笔，日均 ${fmt(report.avg_per_day)}${top ? `；${top}` : ''}`
+      : `「${report.name}」${when}还没有支出记录`,
+    card: { type: 'trip', ...report },
+  };
+}
+
 /**
  * 执行一个工具调用。
  * call(path, opts) 与前端 api() 同签名，测试里可以直接接本地实现。
@@ -856,6 +1151,12 @@ export async function runTool(name, args = {}, call, ctx = {}) {
         return await analyzeSpending(a, call, today);
       case 'month_review':
         return await monthReview(a, call, today);
+      case 'start_trip':
+        return await startTrip(a, call, today);
+      case 'end_trip':
+        return await endTrip(a, call, today);
+      case 'trip_report':
+        return await tripReport(a, call, today);
       case 'list_accounts':
         return await listAccounts(a, call);
       case 'create_account':

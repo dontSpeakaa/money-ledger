@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=9">
+<link rel="stylesheet" href="styles.css?v=11">
 <title>我的账本</title>
 </head>
 <body>
@@ -104,7 +104,7 @@
         </div>
       </div>
 
-      <div class="section-head"><h2>账户</h2><button class="link" data-goto="settings">管理</button></div>
+      <div class="section-head"><h2>账户</h2><span class="muted small">余额在对话里说一句就能改</span></div>
       <div id="account-list" class="stack"></div>
 
       <div class="section-head"><h2>本月支出构成</h2></div>
@@ -144,7 +144,8 @@
           填一个 OpenAI 兼容的接口（OpenAI / DeepSeek / 通义千问 / Moonshot / 自建中转都行）。
           保存后回到「对话」，说一句「午饭 38」就能自动归类记账。
         </p>
-        <div class="chip-row" id="ai-presets"></div>
+        <button class="btn ghost block" id="btn-ai-providers">选服务商（免费 / 收费）</button>
+        <p class="muted small" id="ai-provider-note">还没选服务商，也可以在下面手动填地址和模型。</p>
         <label class="field"><span>接口地址</span>
           <input id="ai-base" type="url" inputmode="url" autocomplete="off" spellcheck="false"
                  placeholder="https://api.openai.com/v1"></label>
@@ -172,13 +173,6 @@
           纯手机模式下由浏览器直连服务商。若服务商不允许跨域（CORS），请改用服务器模式。
         </p>
       </div>
-
-      <div class="section-head"><h2>账户</h2><span class="muted small">由 AI 配置</span></div>
-      <div id="settings-accounts" class="stack"></div>
-      <p class="muted small" style="padding:8px 4px 0">
-        账户不再手动添加。在「对话」里说「我有一张招行卡，余额 12000」或「把信用卡余额改成 -1500」，
-        AI 会帮你建好并校准。
-      </p>
 
       <div class="section-head"><h2>分类</h2><button class="link" id="btn-add-category">＋ 新增</button></div>
       <div class="card">
@@ -227,6 +221,18 @@
         <button class="btn danger-ghost block hidden" id="btn-wipe">清空全部数据</button>
         <button class="btn danger-ghost block" id="btn-logout">退出登录</button>
       </div>
+      <div class="section-head"><h2>版本</h2></div>
+      <div class="card stack-sm" id="version-card">
+        <div class="ver-row"><span>手机上正在用</span><strong id="ver-current">—</strong></div>
+        <div class="ver-row"><span>仓库里最新</span><strong id="ver-latest">—</strong></div>
+        <p class="muted small" id="ver-hint">点「检查更新」看看手机端是不是最新一版。</p>
+        <div class="grid-2">
+          <button class="btn ghost" id="btn-check-version">检查更新</button>
+          <button class="btn primary hidden" id="btn-force-update">立即更新</button>
+        </div>
+        <p class="muted small">更新只换网页文件，账本数据不受影响。</p>
+      </div>
+
       <p class="muted small center" id="storage-note" style="padding:16px 0 40px">我的账本 · 数据存于本机 SQLite</p>
     </section>
   </main>
@@ -287,6 +293,6 @@
   });
 </script>
 <script>window.MONEY_MODE = 'local';</script>
-  <script src="app.js?v=9" type="module"></script>
+  <script src="app.js?v=11" type="module"></script>
 </body>
 </html>
