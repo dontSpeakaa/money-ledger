@@ -9,7 +9,12 @@ import {
   monthKeyOf,
   runTool,
   setTripStore,
-} from './ai-tools.js?v=10';
+} from './ai-tools.js?v=11';
+import { AI_PROVIDERS } from './ai-providers.js?v=11';
+import { parseSwVersion, versionState } from './version.js?v=11';
+
+// 版本号来自页面上的 ?v=，和 sw.js 的缓存名是同一个数字。
+const ASSET_VERSION = Number(new URL(import.meta.url).searchParams.get('v')) || 0;
 
 // MONEY_MODE 由构建脚本注入：'local' 表示纯手机模式（数据存本机 IndexedDB），
 // 'server' 或未定义表示连后端。也支持 ?local=1 临时切换，方便在服务器上试本地模式。
@@ -38,7 +43,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=10').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=11').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -506,18 +511,6 @@ function renderStats() {
 
 function renderSettings() {
   const active = state.accounts.filter((a) => !a.archived);
-  const archived = state.accounts.filter((a) => a.archived);
-  $('#settings-accounts').innerHTML =
-    [...active, ...archived]
-      .map((a) => {
-        const t = ACCOUNT_TYPES[a.type] || ACCOUNT_TYPES.other;
-        return `<div class="account-row">
-          <div class="name"><span class="acct-icon">${t.icon}</span>
-            <span>${esc(a.name)}<br><span class="badge">${t.label}${a.archived ? ' · 已隐藏' : ''}</span></span></div>
-          <div class="balance ${a.balance < 0 ? 'neg' : ''}">${money(a.balance)}</div>
-        </div>`;
-      })
-      .join('') || '<div class="empty">还没有账户。</div>';
 
   $('#settings-categories').innerHTML = state.categories
     .map(
@@ -540,6 +533,7 @@ function navigate(view) {
   const isChat = view === 'chat';
   document.body.classList.toggle('chat-active', isChat);
   $('#chat-composer')?.classList.toggle('hidden', !isChat);
+  if (view === 'settings') checkVersion();
   if (isChat) {
     renderChat();
   } else {
@@ -579,13 +573,50 @@ const CHAT_KEY = LOCAL_MODE ? 'money_chat_v1_local' : 'money_chat_v1';
 const MAX_CONTEXT = 20;      // 每次带给模型的历史条数
 const MAX_TOOL_ROUNDS = 6;   // 一轮对话里最多让模型连续调几次工具
 
-const AI_PRESETS = [
-  { label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: '通义千问', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { label: 'Moonshot', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
-  { label: '智谱', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+// 服务商清单在 ai-providers.js，设置页的小窗口照着渲染。
+const PROVIDER_GROUPS = [
+  ['free', '🆓 免费（注册就能用，有额度限制）'],
+  ['paid', '💳 收费（更稳、更聪明）'],
 ];
+
+function providerRowHtml(group, p, index) {
+  return `<div class="prov-row" data-provider="${group}:${index}">
+    <div class="prov-main">
+      <strong>${esc(p.name)}</strong>
+      <span class="prov-note">${esc(p.note)}</span>
+    </div>
+    <div class="prov-side">
+      <span class="prov-model">${esc(p.model)}</span>
+      <a class="prov-key" href="${esc(p.key_url)}" target="_blank" rel="noreferrer">拿 Key</a>
+    </div>
+  </div>`;
+}
+
+function openProviderSheet() {
+  openSheet(`
+    <h3 class="sheet-title">选服务商</h3>
+    <p class="sheet-sub">点一个自动填好地址和模型，你只要贴自己的 Key。</p>
+    ${PROVIDER_GROUPS.map(
+      ([group, title]) => `<div class="prov-group">
+        <div class="prov-head">${title}</div>
+        ${AI_PROVIDERS[group].map((p, i) => providerRowHtml(group, p, i)).join('')}
+      </div>`,
+    ).join('')}
+    <p class="muted small" style="margin-top:14px">
+      免费额度和模型名由服务商随时调整；哪天用不了，就在上面「模型」那一栏改成官网现在写的名字。
+    </p>
+    <button class="btn ghost block" data-sheet-close style="margin-top:10px">关闭</button>
+  `);
+}
+
+function applyProvider(p) {
+  $('#ai-base').value = p.base_url;
+  $('#ai-model').value = p.model;
+  $('#ai-provider-note').textContent = `当前：${p.name}（${p.model}）`;
+  closeSheet();
+  $('#ai-key').focus();
+  toast(`已填好 ${p.name}，贴上 Key 再点保存`);
+}
 
 const CHAT_SUGGESTIONS = [
   '午饭 38，地铁 6 块',
@@ -1299,20 +1330,65 @@ $('#btn-chat-mic').onclick = () => {
 // 不支持录音的浏览器（例如老版 iOS）干脆不显示麦克风，免得点了没反应。
 if (!micSupported()) $('#btn-chat-mic')?.classList.add('hidden');
 
+// ------------------------------------------------------------------ 版本信息
+
+/** 当前页面版本（来自 ?v=）对 仓库里 sw.js 的版本，判断手机端是不是最新。 */
+async function checkVersion() {
+  $('#ver-current').textContent = ASSET_VERSION ? `v${ASSET_VERSION}` : '未知';
+  let latest = 0;
+  try {
+    // 带时间戳绕开缓存，问一次线上真正的 sw.js。
+    const res = await fetch(`sw.js?ts=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) latest = parseSwVersion(await res.text());
+  } catch {
+    /* 离线：latest 留 0，界面提示查不到 */
+  }
+  const s = versionState({ current: ASSET_VERSION, latest });
+  $('#ver-latest').textContent = latest ? `v${latest}` : '查不到';
+  const hint = $('#ver-hint');
+  hint.textContent = s.hint;
+  hint.className = `muted small ${s.status === 'stale' ? 'neg' : s.status === 'current' ? 'pos' : ''}`;
+  $('#btn-force-update').classList.toggle('hidden', s.status !== 'stale');
+  return s;
+}
+
+/** 清掉 Service Worker 的缓存再刷新，手机上就会拿到新版本。 */
+async function forceUpdate() {
+  const btn = $('#btn-force-update');
+  btn.disabled = true;
+  btn.textContent = '更新中…';
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    await reg?.update();
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    /* 清不掉也照样刷新一次 */
+  }
+  location.reload();
+}
+
+$('#btn-check-version').onclick = async () => {
+  const s = await checkVersion();
+  if (s.status === 'current') toast('已是最新');
+  if (s.status === 'stale') toast('有新版本，点「立即更新」', 4000);
+};
+$('#btn-force-update').onclick = () => forceUpdate();
+
 // --------------------------------------------------------------- AI 接口配置
 
-$('#ai-presets').innerHTML = AI_PRESETS.map(
-  (p) => `<button class="chip" data-preset="${esc(p.label)}">${esc(p.label)}</button>`,
-).join('');
+$('#btn-ai-providers').onclick = () => openProviderSheet();
 
-$('#ai-presets').addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-preset]');
-  if (!btn) return;
-  const preset = AI_PRESETS.find((p) => p.label === btn.dataset.preset);
-  if (!preset) return;
-  $('#ai-base').value = preset.base_url;
-  $('#ai-model').value = preset.model;
-  $('#ai-key').focus();
+document.addEventListener('click', (e) => {
+  // 「拿 Key」是外链，别让整行点击把它吞掉。
+  if (e.target.closest('.prov-key')) return;
+  const row = e.target.closest('[data-provider]');
+  if (!row) return;
+  const [group, index] = row.dataset.provider.split(':');
+  const p = AI_PROVIDERS[group]?.[Number(index)];
+  if (p) applyProvider(p);
 });
 
 $('#btn-ai-save').onclick = async () => {
