@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=11">
+<link rel="stylesheet" href="styles.css?v=12">
 <title>我的账本</title>
 </head>
 <body>
@@ -136,102 +136,135 @@
       <div id="rank-list" class="stack"></div>
     </section>
 
-    <!-- 设置 -->
+    <!-- 设置：一栏一张卡，点标题才展开（默认全部收起） -->
     <section class="view hidden" id="view-settings">
-      <div class="section-head"><h2>AI 接口</h2></div>
-      <div class="card stack-sm" id="ai-card">
-        <p class="muted small">
-          填一个 OpenAI 兼容的接口（OpenAI / DeepSeek / 通义千问 / Moonshot / 自建中转都行）。
-          保存后回到「对话」，说一句「午饭 38」就能自动归类记账。
-        </p>
-        <button class="btn ghost block" id="btn-ai-providers">选服务商（免费 / 收费）</button>
-        <p class="muted small" id="ai-provider-note">还没选服务商，也可以在下面手动填地址和模型。</p>
-        <label class="field"><span>接口地址</span>
-          <input id="ai-base" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-                 placeholder="https://api.openai.com/v1"></label>
-        <label class="field"><span>模型</span>
-          <input id="ai-model" type="text" autocomplete="off" spellcheck="false" placeholder="gpt-4o-mini"></label>
-        <label class="field"><span>语音接口地址（可选）</span>
-          <input id="ai-transcribe-base" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-                 placeholder="留空则用上面的地址"></label>
-        <label class="field"><span>语音转写模型（可选）</span>
-          <input id="ai-transcribe-model" type="text" autocomplete="off" spellcheck="false"
-                 placeholder="whisper-1"></label>
-        <p class="muted small">
-          语音输入用 OpenAI 兼容的 /audio/transcriptions（如 whisper-1）。
-          聊天模型不支持语音时（例如 DeepSeek），在这里单独填一个支持 Whisper 的地址和模型。
-        </p>
-        <label class="field"><span>API Key</span>
-          <input id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..."></label>
-        <p class="muted small" id="ai-key-state">尚未填写</p>
-        <div class="grid-2">
-          <button class="btn ghost" id="btn-ai-test">测试连接</button>
-          <button class="btn primary" id="btn-ai-save">保存</button>
+
+      <section class="set-item" data-set="ai">
+        <button class="set-head" type="button" aria-expanded="false">
+          <span class="set-name">AI 接口</span>
+          <span class="set-meta" id="ai-set-meta">未配置</span>
+          <span class="set-chev">›</span>
+        </button>
+        <div class="set-body stack-sm hidden" id="ai-card">
+          <p class="muted small">
+            填一个 OpenAI 兼容的接口（OpenAI / DeepSeek / 通义千问 / Moonshot / 自建中转都行）。
+            保存后回到「对话」，说一句「午饭 38」就能自动归类记账。
+          </p>
+          <button class="btn ghost block" id="btn-ai-providers">选服务商（免费 / 收费）</button>
+          <p class="muted small" id="ai-provider-note">还没选服务商，也可以在下面手动填地址和模型。</p>
+          <label class="field"><span>接口地址</span>
+            <input id="ai-base" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="https://api.openai.com/v1"></label>
+          <label class="field"><span>模型</span>
+            <input id="ai-model" type="text" autocomplete="off" spellcheck="false" placeholder="gpt-4o-mini"></label>
+          <label class="field"><span>语音接口地址（可选）</span>
+            <input id="ai-transcribe-base" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+                   placeholder="留空则用上面的地址"></label>
+          <label class="field"><span>语音转写模型（可选）</span>
+            <input id="ai-transcribe-model" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="whisper-1"></label>
+          <p class="muted small">
+            语音输入用 OpenAI 兼容的 /audio/transcriptions（如 whisper-1）。
+            聊天模型不支持语音时（例如 DeepSeek），在这里单独填一个支持 Whisper 的地址和模型。
+          </p>
+          <label class="field"><span>API Key</span>
+            <input id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-..."></label>
+          <p class="muted small" id="ai-key-state">尚未填写</p>
+          <div class="grid-2">
+            <button class="btn ghost" id="btn-ai-test">测试连接</button>
+            <button class="btn primary" id="btn-ai-save">保存</button>
+          </div>
+          <p class="muted small" id="ai-hint"></p>
+          <p class="muted small hidden" id="ai-local-note">
+            纯手机模式下由浏览器直连服务商。若服务商不允许跨域（CORS），请改用服务器模式。
+          </p>
         </div>
-        <p class="muted small" id="ai-hint"></p>
-        <p class="muted small hidden" id="ai-local-note">
-          纯手机模式下由浏览器直连服务商。若服务商不允许跨域（CORS），请改用服务器模式。
-        </p>
-      </div>
+      </section>
 
-      <div class="section-head"><h2>分类</h2><button class="link" id="btn-add-category">＋ 新增</button></div>
-      <div class="card">
-        <div class="chip-row" id="settings-categories"></div>
-      </div>
-
-      <div class="section-head"><h2>导入</h2></div>
-      <div class="card stack-sm">
-        <p class="muted small">支持支付宝 / 微信 / 银行导出的 CSV（自动识别「日期 / 金额 / 收入 / 支出 / 备注」等列名），也支持粘贴 JSON。</p>
-        <label class="field">
-          <span>导入到账户</span>
-          <select id="import-account"></select>
-        </label>
-        <label class="file-field" for="import-file">
-          <span id="import-file-name">选择 CSV / JSON 文件</span>
-          <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json">
-        </label>
-        <button class="btn ghost block" id="btn-import-preview">预览（不写入）</button>
-        <div id="import-report" class="import-report hidden"></div>
-      </div>
-
-      <div class="section-head" id="automation-section"><h2>自动化（iPhone 快捷指令）</h2></div>
-      <div class="card stack-sm" id="automation-card">
-        <p class="muted small">生成一个长期令牌后，任何消费都能用一条链接自动记账，例如在「快捷指令」里用「获取 URL 内容」调用。</p>
-        <div id="token-box" class="token-box muted small">尚未生成令牌</div>
-        <button class="btn ghost block" id="btn-token">生成 / 重置令牌</button>
-        <button class="btn ghost block" id="btn-copy-cmd">复制快捷指令示例</button>
-        <button class="btn danger-ghost block hidden" id="btn-token-revoke">撤销令牌</button>
-      </div>
-
-      <div class="section-head hidden" id="backup-section"><h2>备份与恢复</h2></div>
-      <div class="card stack-sm hidden" id="backup-card">
-        <p class="muted small">
-          数据只存在这台手机上。手机丢失、系统更新或清理浏览器数据都可能让账本消失，<strong>请定期导出备份</strong>并保存到「文件」App 或 iCloud。
-        </p>
-        <button class="btn primary block" id="btn-backup">导出完整备份（推荐）</button>
-        <button class="btn ghost block" id="btn-restore">从备份恢复</button>
-        <input id="restore-file" type="file" accept=".json,application/json" hidden>
-      </div>
-
-      <div class="section-head"><h2>数据</h2></div>
-      <div class="card stack-sm">
-        <button class="btn ghost block" id="btn-export-csv">导出 CSV</button>
-        <button class="btn ghost block" id="btn-export-json">导出 JSON 备份</button>
-        <button class="btn ghost block" id="btn-change-password">修改密码</button>
-        <button class="btn danger-ghost block hidden" id="btn-wipe">清空全部数据</button>
-        <button class="btn danger-ghost block" id="btn-logout">退出登录</button>
-      </div>
-      <div class="section-head"><h2>版本</h2></div>
-      <div class="card stack-sm" id="version-card">
-        <div class="ver-row"><span>手机上正在用</span><strong id="ver-current">—</strong></div>
-        <div class="ver-row"><span>仓库里最新</span><strong id="ver-latest">—</strong></div>
-        <p class="muted small" id="ver-hint">点「检查更新」看看手机端是不是最新一版。</p>
-        <div class="grid-2">
-          <button class="btn ghost" id="btn-check-version">检查更新</button>
-          <button class="btn primary hidden" id="btn-force-update">立即更新</button>
+      <section class="set-item" data-set="import">
+        <button class="set-head" type="button" aria-expanded="false">
+          <span class="set-name">导入</span>
+          <span class="set-meta">CSV / JSON</span>
+          <span class="set-chev">›</span>
+        </button>
+        <div class="set-body stack-sm hidden">
+          <p class="muted small">支持支付宝 / 微信 / 银行导出的 CSV（自动识别「日期 / 金额 / 收入 / 支出 / 备注」等列名），也支持粘贴 JSON。</p>
+          <label class="field">
+            <span>导入到账户</span>
+            <select id="import-account"></select>
+          </label>
+          <label class="file-field" for="import-file">
+            <span id="import-file-name">选择 CSV / JSON 文件</span>
+            <input id="import-file" type="file" accept=".csv,.json,text/csv,application/json">
+          </label>
+          <button class="btn ghost block" id="btn-import-preview">预览（不写入）</button>
+          <div id="import-report" class="import-report hidden"></div>
         </div>
-        <p class="muted small">更新只换网页文件，账本数据不受影响。</p>
-      </div>
+      </section>
+
+      <section class="set-item" data-set="automation" id="set-automation">
+        <button class="set-head" type="button" aria-expanded="false">
+          <span class="set-name">自动化（iPhone 快捷指令）</span>
+          <span class="set-meta">令牌</span>
+          <span class="set-chev">›</span>
+        </button>
+        <div class="set-body stack-sm hidden" id="automation-card">
+          <p class="muted small">生成一个长期令牌后，任何消费都能用一条链接自动记账，例如在「快捷指令」里用「获取 URL 内容」调用。</p>
+          <div id="token-box" class="token-box muted small">尚未生成令牌</div>
+          <button class="btn ghost block" id="btn-token">生成 / 重置令牌</button>
+          <button class="btn ghost block" id="btn-copy-cmd">复制快捷指令示例</button>
+          <button class="btn danger-ghost block hidden" id="btn-token-revoke">撤销令牌</button>
+        </div>
+      </section>
+
+      <section class="set-item hidden" data-set="backup" id="set-backup">
+        <button class="set-head" type="button" aria-expanded="false">
+          <span class="set-name">备份与恢复</span>
+          <span class="set-meta">推荐定期导出</span>
+          <span class="set-chev">›</span>
+        </button>
+        <div class="set-body stack-sm hidden" id="backup-card">
+          <p class="muted small">
+            数据只存在这台手机上。手机丢失、系统更新或清理浏览器数据都可能让账本消失，<strong>请定期导出备份</strong>并保存到「文件」App 或 iCloud。
+          </p>
+          <button class="btn primary block" id="btn-backup">导出完整备份（推荐）</button>
+          <button class="btn ghost block" id="btn-restore">从备份恢复</button>
+          <input id="restore-file" type="file" accept=".json,application/json" hidden>
+        </div>
+      </section>
+
+      <section class="set-item" data-set="data">
+        <button class="set-head" type="button" aria-expanded="false">
+          <span class="set-name">数据</span>
+          <span class="set-meta">导出 / 密码 / 退出</span>
+          <span class="set-chev">›</span>
+        </button>
+        <div class="set-body stack-sm hidden">
+          <button class="btn ghost block" id="btn-export-csv">导出 CSV</button>
+          <button class="btn ghost block" id="btn-export-json">导出 JSON 备份</button>
+          <button class="btn ghost block" id="btn-change-password">修改密码</button>
+          <button class="btn danger-ghost block hidden" id="btn-wipe">清空全部数据</button>
+          <button class="btn danger-ghost block" id="btn-logout">退出登录</button>
+        </div>
+      </section>
+
+      <section class="set-item" data-set="version">
+        <button class="set-head" type="button" aria-expanded="false">
+          <span class="set-name">版本</span>
+          <span class="set-meta" id="ver-set-meta">—</span>
+          <span class="set-chev">›</span>
+        </button>
+        <div class="set-body stack-sm hidden" id="version-card">
+          <div class="ver-row"><span>手机上正在用</span><strong id="ver-current">—</strong></div>
+          <div class="ver-row"><span>仓库里最新</span><strong id="ver-latest">—</strong></div>
+          <p class="muted small" id="ver-hint">点「检查更新」看看手机端是不是最新一版。</p>
+          <div class="grid-2">
+            <button class="btn ghost" id="btn-check-version">检查更新</button>
+            <button class="btn primary hidden" id="btn-force-update">立即更新</button>
+          </div>
+          <p class="muted small">更新只换网页文件，账本数据不受影响。</p>
+        </div>
+      </section>
 
       <p class="muted small center" id="storage-note" style="padding:16px 0 40px">我的账本 · 数据存于本机 SQLite</p>
     </section>
@@ -293,6 +326,6 @@
   });
 </script>
 <script>window.MONEY_MODE = 'local';</script>
-  <script src="app.js?v=11" type="module"></script>
+  <script src="app.js?v=12" type="module"></script>
 </body>
 </html>

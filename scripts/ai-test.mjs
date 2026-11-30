@@ -749,5 +749,31 @@ check(
   [],
 );
 
+console.log('== 13. 设置页：折叠栏 + 不重复要 Key ==');
+
+const html = read('index.html');
+const appSrc = read('app.js');
+const sets = [...html.matchAll(/<section class="set-item[^"]*" data-set="([a-z]+)"/g)].map((m) => m[1]);
+check('设置页一栏一个折叠块', sets, ['ai', 'import', 'automation', 'backup', 'data', 'version']);
+check(
+  '默认全部收起',
+  (html.match(/class="set-head" type="button" aria-expanded="false"/g) || []).length,
+  sets.length,
+);
+check(
+  '每栏内容默认隐藏',
+  (html.match(/class="set-body stack-sm hidden"/g) || []).length,
+  sets.length,
+);
+check('设置里没有分类管理入口', /settings-categories|btn-add-category/.test(html), false);
+check('app.js 也不再引用分类入口', /settings-categories|btn-add-category/.test(appSrc), false);
+
+const applyBody = appSrc.slice(
+  appSrc.indexOf('function applyProvider'),
+  appSrc.indexOf('/** 折叠状态下也能看出 AI 配好没有。 */'),
+);
+ok('选服务商时不清空 Key 输入框', applyBody.length > 0 && !/ai-key'\)\.value\s*=/.test(applyBody));
+ok('同一家服务商复用已存的 Key', /function savedKeyFor/.test(appSrc) && /normBase\(cfg\.base_url\)/.test(appSrc));
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

@@ -8,16 +8,16 @@
  *   - 静态资源缓存优先（带版本号，所以缓存命中就是同一版本），后台再更新。
  *   - 接口请求（/api/）一律走网络，不缓存，避免看到过期账目。
  */
-const CACHE = 'money-shell-v11';
+const CACHE = 'money-shell-v12';
 const SHELL = [
   '/',
   '/index.html',
-  '/styles.css?v=11',
-  '/app.js?v=11',
-  '/ai-tools.js?v=11',
-  '/ai-providers.js?v=11',
-  '/version.js?v=11',
-  '/local-api.js?v=11',
+  '/styles.css?v=12',
+  '/app.js?v=12',
+  '/ai-tools.js?v=12',
+  '/ai-providers.js?v=12',
+  '/version.js?v=12',
+  '/local-api.js?v=12',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-180.png',

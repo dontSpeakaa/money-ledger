@@ -115,9 +115,20 @@ npm run make-icons # 重新生成 PWA 图标
 
 - 设置里**不放账户管理**：账户余额在「总览」看，改余额靠对话（AI 的 `create_account` /
   `adjust_balance`）。导入要选账户，所以 `#import-account` 仍然从 `state.accounts` 渲染。
+- 设置页是折叠栏：每栏 `<section class="set-item" data-set="...">` + `<button class="set-head">`
+  + `<div class="set-body stack-sm hidden">`，默认全收起。`openSettingsSection(name)` 一次只展开一栏，
+  并把栏名写进 `localStorage`（`money_settings_open_v1[_local]`），`navigate('settings')` 时
+  `restoreSettingsSection()` 还原。加新一栏 = 加一段 `set-item` + 在 `applyLocalUi` 里按模式显示/隐藏，
+  **不要再加 `.section-head` + `.card` 的老写法**。
+- 设置里**不放分类管理**（2026-11 按用户要求去掉）：分类只来自 AI 记账时挑的名字，服务端
+  `POST /api/transactions` 不校验分类是否存在，所以新名字能直接落库并出现在统计里。
 - 「AI 接口」卡片：`#btn-ai-providers` 打开底部小窗口（`openSheet`），分「免费 / 收费」两组，
   点一行 = 填 `#ai-base` + `#ai-model` + 提示当前服务商。行内「拿 Key」是外链，
   全局 click 处理里先 `if (e.target.closest('.prov-key')) return;` 放行，否则会被整行点击吞掉。
+- `applyProvider` 复用 Key：`savedKeyFor(p)` 比较 `normBase(state.ai.base_url)` 与所选服务商的
+  `base_url`（去尾部斜杠），相同且 `has_key` 就只提示「Key 已存过，直接保存」、**不聚焦也不清空**
+  `#ai-key`；换服务商才提示要填新 Key。改这里别再写 `$('#ai-key').value = ''`。
+- `renderAiMeta()` 维护折叠状态下 AI 栏右侧的服务商摘要（`#ai-set-meta`），`fillAiForm` 保存后调用。
 - 「版本」卡片：当前版本取 `new URL(import.meta.url).searchParams.get('v')`（即 `?v=N`），
   仓库最新版 `fetch('sw.js?ts=' + Date.now(), {cache:'no-store'})` 再 `parseSwVersion`。
   带时间戳是为了绕开 Service Worker 的缓存匹配。仓库更新 → 出现「立即更新」，
