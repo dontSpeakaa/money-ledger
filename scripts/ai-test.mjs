@@ -6,7 +6,10 @@
  *
  * 用法：node scripts/ai-test.mjs
  */
+import { readFileSync } from 'node:fs';
+import { AI_PROVIDERS } from '../public/ai-providers.js';
 import { createLocalApi, memoryDriver } from '../public/local-api.js';
+import { parseSwVersion, versionState } from '../public/version.js';
 import {
   AI_TOOLS,
   buildReview,
@@ -711,6 +714,40 @@ check('没花钱的行程也出卡', [empty.card.total, empty.card.count], [0, 0
 ok('没花钱时说清楚', empty.summary.includes('没有支出记录'));
 
 check('三个行程工具都注册了', ['start_trip', 'end_trip', 'trip_report'].filter((n) => !toolNames.includes(n)), []);
+
+console.log('== 12. 版本信息与免费/收费服务商 ==');
+
+check('读得到 shell 缓存版本', parseSwVersion("const CACHE = 'money-shell-v11';"), 11);
+check('读得到 local 缓存版本', parseSwVersion("const CACHE = 'money-local-v11';"), 11);
+check('读不到就当 0', parseSwVersion('nothing here'), 0);
+check('仓库更新了要提示', versionState({ current: 11, latest: 12 }).status, 'stale');
+check('版本一致就是最新', versionState({ current: 11, latest: 11 }).status, 'current');
+check('本机比仓库新', versionState({ current: 12, latest: 11 }).status, 'ahead');
+check('查不到仓库版本', versionState({ current: 11, latest: 0 }).status, 'unknown');
+
+const read = (f) => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
+const htmlVersion = Number(read('index.html').match(/app\.js\?v=(\d+)/)[1]);
+check('sw.js 缓存版本 == index.html 的 ?v=', parseSwVersion(read('sw.js')), htmlVersion);
+const stalePrecache = [...read('sw.js').matchAll(/\?v=(\d+)/g)]
+  .map((m) => Number(m[1]))
+  .filter((v) => v !== htmlVersion);
+check('sw.js 预缓存里的版本都一致', stalePrecache, []);
+const staleImports = [...read('app.js').matchAll(/from '\.\/[a-z-]+\.js\?v=(\d+)'/g)]
+  .map((m) => Number(m[1]))
+  .filter((v) => v !== htmlVersion);
+check('app.js 里的模块版本都一致', staleImports, []);
+
+check('免费清单够用', AI_PROVIDERS.free.length >= 3, true);
+check('收费清单够用', AI_PROVIDERS.paid.length >= 3, true);
+const incomplete = [...AI_PROVIDERS.free, ...AI_PROVIDERS.paid].filter(
+  (p) => !p.name || !p.model || !p.note || !/^https:\/\//.test(p.base_url) || !/^https:\/\//.test(p.key_url),
+);
+check('每个服务商都填全了', incomplete, []);
+check(
+  '免费和收费不重名',
+  AI_PROVIDERS.free.filter((f) => AI_PROVIDERS.paid.some((p) => p.name === f.name)).map((p) => p.name),
+  [],
+);
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

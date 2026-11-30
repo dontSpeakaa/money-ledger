@@ -113,8 +113,11 @@ Service Worker 的离线缓存只在 HTTPS 或 `localhost` 下生效；局域网
 
 ## AI 记账助手（主页对话）
 
-1. 设置页 → 「AI 接口」→ 选一个预设（OpenAI / DeepSeek / 通义千问 / Moonshot / 智谱）
-   或直接填自己的中转地址，再填模型名和 API Key。
+1. 设置页 → 「AI 接口」→ 点「选服务商（免费 / 收费）」，挑一个：
+   - 免费：智谱 GLM-4.7-Flash、Google Gemini 3.8 Flash、Groq、OpenRouter 免费模型
+   - 收费：DeepSeek、通义千问、智谱 GLM-4.7、Moonshot、OpenAI
+   点一下自动填好接口地址和模型，你只要贴自己的 Key（列表里每项都有「拿 Key」的链接）。
+   也可以直接手填自己的中转地址。
 2. 点「测试连接」确认能通，然后回「对话」页。
 3. 直接说人话：
 
@@ -126,6 +129,8 @@ Service Worker 的离线缓存只在 HTTPS 或 `localhost` 下生效；局域网
 今天花了多少？
 这个月餐饮花了多少？
 ```
+
+免费额度和模型名由服务商随时调整；哪天用不了，就在「模型」那一栏改成官网现在写的名字。
 
 AI 会自己挑分类（餐饮 / 交通 / 购物…）、选账户、写备注，记完在对话里回一张小票，
 同时账本、总览、明细立刻更新。说错了就直接说「把刚才那笔删掉」或到明细里点掉。
@@ -224,6 +229,20 @@ http://<服务器IP>:12000/api/quick?token=<令牌>&amount=38.5&category=餐饮&
 
 金额传正数默认记为支出。令牌等价于密码，只放在自己的设备上；不用了可以在设置页撤销。
 
+## 设置页
+
+- **AI 接口**：选服务商（免费 / 收费）、接口地址、模型、语音转写、API Key、测试连接。
+- **分类**：点一下删掉不要的分类，或新增。
+- **导入 / 备份与恢复 / 数据**：CSV / JSON 导入，导出完整备份、恢复、改密码、清空、退出。
+- **版本**：显示「手机上正在用」和「仓库里最新」，点「检查更新」比对；仓库更新了就出现
+  「立即更新」，点一下清缓存并重新加载（只换网页文件，账本数据不动）。
+
+账户不在这里管——总览页看余额，改余额直接跟 AI 说「把信用卡余额改成 -1500」。
+
+发版时版本号只有一个数字，三处一起改：`public/index.html` 的 `?v=N`、
+`public/sw.js` 的 `money-shell-vN`、`docs/sw.js`（由 `scripts/build-static.js` 生成）的
+`money-local-vN`。`npm test` 会校验这三处是不是同一个数。
+
 ## 配置
 
 | 环境变量 | 说明 | 默认 |
@@ -236,7 +255,7 @@ http://<服务器IP>:12000/api/quick?token=<令牌>&amount=38.5&category=餐饮&
 ## 开发
 
 ```bash
-npm test           # 冒烟（53 项）+ 本地模式（75 项）+ AI 助手（87 项）+ 合同一致性（40 项）
+npm test           # 冒烟（53 项）+ 本地模式（75 项）+ AI 助手（165 项）+ 合同一致性（40 项）
 npm run make-icons # 由 icon.svg 重新生成各尺寸 PNG 图标
 ```
 
@@ -248,6 +267,8 @@ server/auth.js    密码哈希、会话、API 令牌
 server/index.js   HTTP 服务、全部接口、AI 请求转发
 public/app.js     前端逻辑（原生 JS，无构建步骤）
 public/ai-tools.js AI 工具定义 + 执行（纯逻辑，前端和测试共用同一份）
+public/ai-providers.js 设置页「选服务商」的免费 / 收费清单
+public/version.js  版本号解析与「手机端是否最新」的判断
 public/local-api.js 纯手机模式的后端实现
 scripts/          演示数据、图标生成、冒烟测试、AI 测试
 ```
