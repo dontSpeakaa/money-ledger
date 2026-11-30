@@ -9,9 +9,9 @@ import {
   monthKeyOf,
   runTool,
   setTripStore,
-} from './ai-tools.js?v=11';
-import { AI_PROVIDERS } from './ai-providers.js?v=11';
-import { parseSwVersion, versionState } from './version.js?v=11';
+} from './ai-tools.js?v=12';
+import { AI_PROVIDERS } from './ai-providers.js?v=12';
+import { parseSwVersion, versionState } from './version.js?v=12';
 
 // 版本号来自页面上的 ?v=，和 sw.js 的缓存名是同一个数字。
 const ASSET_VERSION = Number(new URL(import.meta.url).searchParams.get('v')) || 0;
@@ -43,7 +43,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=11').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=12').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -270,10 +270,8 @@ async function requestPersistentStorage() {
 
 /** 纯手机模式下调整界面：隐藏用不上的自动化，换成备份/恢复。 */
 function applyLocalUi() {
-  $('#automation-section')?.classList.add('hidden');
-  $('#automation-card')?.classList.add('hidden');
-  $('#backup-section')?.classList.remove('hidden');
-  $('#backup-card')?.classList.remove('hidden');
+  $('#set-automation')?.classList.add('hidden');
+  $('#set-backup')?.classList.remove('hidden');
   $('#btn-wipe')?.classList.remove('hidden');
   $('#ai-local-note')?.classList.remove('hidden');
   $('#storage-note').textContent = '我的账本 · 数据存在这台手机的浏览器里';
@@ -512,16 +510,42 @@ function renderStats() {
 function renderSettings() {
   const active = state.accounts.filter((a) => !a.archived);
 
-  $('#settings-categories').innerHTML = state.categories
-    .map(
-      (c) =>
-        `<button class="chip" data-del-category="${esc(c.name)}">${c.icon} ${esc(c.name)} ✕</button>`,
-    )
-    .join('');
-
   $('#import-account').innerHTML = active
     .map((a) => `<option value="${a.id}">${esc(a.name)}</option>`)
     .join('');
+
+  renderAiMeta();
+}
+
+// ------------------------------------------------------------------ 设置页折叠
+
+const SET_OPEN_KEY = LOCAL_MODE ? 'money_settings_open_v1_local' : 'money_settings_open_v1';
+
+/** 只展开一栏；传 null 全部收起。 */
+function openSettingsSection(name, { remember = true } = {}) {
+  $$('#view-settings .set-item').forEach((item) => {
+    const open = Boolean(name) && item.dataset.set === name;
+    item.classList.toggle('open', open);
+    item.querySelector('.set-head')?.setAttribute('aria-expanded', String(open));
+    item.querySelector('.set-body')?.classList.toggle('hidden', !open);
+  });
+  if (!remember) return;
+  try {
+    if (name) localStorage.setItem(SET_OPEN_KEY, name);
+    else localStorage.removeItem(SET_OPEN_KEY);
+  } catch {
+    /* 隐私模式下写不了，不影响使用 */
+  }
+}
+
+function restoreSettingsSection() {
+  let name = null;
+  try {
+    name = localStorage.getItem(SET_OPEN_KEY);
+  } catch {
+    /* 同上 */
+  }
+  openSettingsSection(name, { remember: false });
 }
 
 // -------------------------------------------------------------------- 视图切换
@@ -533,7 +557,10 @@ function navigate(view) {
   const isChat = view === 'chat';
   document.body.classList.toggle('chat-active', isChat);
   $('#chat-composer')?.classList.toggle('hidden', !isChat);
-  if (view === 'settings') checkVersion();
+  if (view === 'settings') {
+    restoreSettingsSection();
+    checkVersion();
+  }
   if (isChat) {
     renderChat();
   } else {
@@ -609,13 +636,54 @@ function openProviderSheet() {
   `);
 }
 
+const normBase = (u) => String(u || '').trim().replace(/\/+$/, '');
+
+/** 已保存的 Key 属于哪家：同一地址就直接复用，不要求重填。 */
+function savedKeyFor(p) {
+  const cfg = state.ai;
+  if (!cfg || !cfg.has_key) return false;
+  return normBase(cfg.base_url) === normBase(p.base_url);
+}
+
 function applyProvider(p) {
+  const reuse = savedKeyFor(p);
   $('#ai-base').value = p.base_url;
   $('#ai-model').value = p.model;
   $('#ai-provider-note').textContent = `当前：${p.name}（${p.model}）`;
   closeSheet();
+  renderAiMeta();
+
+  if (reuse) {
+    $('#ai-key-state').textContent = '这家服务商的 Key 已经存好了，不用重填，直接点「保存」或「测试连接」。';
+    $('#ai-hint').textContent = '地址和模型填好了，Key 沿用已保存的那个。';
+    $('#ai-hint').className = 'muted small pos';
+    toast(`${p.name}：Key 已存过，直接保存就行`);
+    return;
+  }
+
+  const other = state.ai?.has_key;
+  $('#ai-hint').textContent = '';
+  $('#ai-hint').className = 'muted small';
+  $('#ai-key-state').textContent = other
+    ? '现在存的是另一家的 Key，换服务商要填这家的 Key。'
+    : '尚未填写 Key';
   $('#ai-key').focus();
   toast(`已填好 ${p.name}，贴上 Key 再点保存`);
+}
+
+/** 折叠状态下也能看出 AI 配好没有。 */
+function renderAiMeta() {
+  const el = $('#ai-set-meta');
+  if (!el) return;
+  const cfg = state.ai;
+  if (!cfg || !cfg.base_url || !cfg.model) {
+    el.textContent = '未配置';
+    return;
+  }
+  const all = [...AI_PROVIDERS.free, ...AI_PROVIDERS.paid];
+  const hit = all.find((p) => normBase(p.base_url) === normBase(cfg.base_url));
+  const label = hit ? hit.name : cfg.model;
+  el.textContent = cfg.has_key ? label : `${label} · 缺 Key`;
 }
 
 const CHAT_SUGGESTIONS = [
@@ -1023,6 +1091,7 @@ function fillAiForm(cfg) {
     ? '已就绪，去「对话」记账吧。'
     : 'Key 只保存在这台设备上，不会出现在对话里。';
   hint.className = cfg.ready ? 'muted small pos' : 'muted small';
+  renderAiMeta();
 }
 
 async function saveAiConfig() {
@@ -1349,6 +1418,7 @@ async function checkVersion() {
   hint.textContent = s.hint;
   hint.className = `muted small ${s.status === 'stale' ? 'neg' : s.status === 'current' ? 'pos' : ''}`;
   $('#btn-force-update').classList.toggle('hidden', s.status !== 'stale');
+  $('#ver-set-meta').textContent = ASSET_VERSION ? `v${ASSET_VERSION}` : '—';
   return s;
 }
 
@@ -1369,6 +1439,16 @@ async function forceUpdate() {
   }
   location.reload();
 }
+
+// ------------------------------------------------------------- 设置页折叠
+
+$('#view-settings').addEventListener('click', (e) => {
+  const head = e.target.closest('.set-head');
+  if (!head) return;
+  const item = head.closest('.set-item');
+  const wasOpen = item.classList.contains('open');
+  openSettingsSection(wasOpen ? null : item.dataset.set);
+});
 
 $('#btn-check-version').onclick = async () => {
   const s = await checkVersion();
@@ -1484,38 +1564,6 @@ function closeModal() {
 $('#btn-modal-cancel').onclick = closeModal;
 $('#modal').addEventListener('click', (e) => {
   if (e.target.id === 'modal') closeModal();
-});
-
-// ------------------------------------------------------------------- 分类管理
-
-$('#btn-add-category').onclick = () =>
-  openModal(
-    '新增分类',
-    `<label class="field"><span>名称</span><input id="c-name" placeholder="例如：宠物"></label>
-     <label class="field"><span>类型</span><select id="c-kind">
-        <option value="expense">支出</option><option value="income">收入</option></select></label>
-     <label class="field"><span>图标（一个 emoji）</span><input id="c-icon" placeholder="🐶" value="🏷️"></label>`,
-    async () => {
-      const name = $('#c-name').value.trim();
-      if (!name) throw new Error('请输入分类名称');
-      await api('/api/categories', {
-        method: 'POST',
-        body: { name, kind: $('#c-kind').value, icon: $('#c-icon').value.trim() || '🏷️' },
-      });
-      await refreshAll();
-      render();
-      toast('分类已添加');
-    },
-  );
-
-$('#settings-categories').addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-del-category]');
-  if (!btn) return;
-  const name = btn.dataset.delCategory;
-  if (!confirm(`删除分类「${name}」？（已有记录会保留分类名）`)) return;
-  await api(`/api/categories/${encodeURIComponent(name)}`, { method: 'DELETE' });
-  await refreshAll();
-  render();
 });
 
 // --------------------------------------------------------------------- 预算

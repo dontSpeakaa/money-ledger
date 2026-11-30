@@ -24,14 +24,14 @@ cpSync(SRC, OUT, { recursive: true });
 // --- index.html：注入模式标记，路径改相对 ---
 let html = readFileSync(join(OUT, 'index.html'), 'utf8');
 html = html.replace(
-  '<script src="/app.js?v=11" type="module"></script>',
+  '<script src="/app.js?v=12" type="module"></script>',
   `<script>window.MONEY_MODE = 'local';</script>
-  <script src="app.js?v=11" type="module"></script>`,
+  <script src="app.js?v=12" type="module"></script>`,
 );
 html = html
   .replace(/href="\/manifest\.webmanifest"/, 'href="manifest.webmanifest"')
   .replace(/href="\/icons\//g, 'href="icons/')
-  .replace(/href="\/styles\.css\?v=11"/, 'href="styles.css?v=11"');
+  .replace(/href="\/styles\.css\?v=12"/, 'href="styles.css?v=12"');
 writeFileSync(join(OUT, 'index.html'), html);
 
 // --- manifest：子路径下要用相对地址 ---
@@ -50,16 +50,16 @@ writeFileSync(join(OUT, 'app.js'), app);
 // --- service worker：本地模式不发任何请求，直接用一份相对路径的版本 ---
 // 策略与服务端版一致：缓存优先 + 后台更新，避免每次启动都等网络。
 const sw = `/* 纯手机模式：静态资源离线可用，全部数据在 IndexedDB 里 */
-const CACHE = 'money-local-v11';
+const CACHE = 'money-local-v12';
 const SHELL = [
   './',
   'index.html',
-  'styles.css?v=11',
-  'app.js?v=11',
-  'ai-tools.js?v=11',
-  'ai-providers.js?v=11',
-  'version.js?v=11',
-  'local-api.js?v=11',
+  'styles.css?v=12',
+  'app.js?v=12',
+  'ai-tools.js?v=12',
+  'ai-providers.js?v=12',
+  'version.js?v=12',
+  'local-api.js?v=12',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-180.png',

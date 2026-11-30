@@ -447,6 +447,30 @@ body.chat-active .chat-log { padding-bottom: 96px; }
 .prov-model { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .prov-key { font-size: 12px; color: var(--accent); text-decoration: none; }
 
+/* 设置页：一栏一张卡，点标题才展开 */
+.set-item {
+  background: var(--card);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.set-head {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; padding: 15px 16px;
+  background: none; border: 0; font: inherit; color: inherit;
+  text-align: left; cursor: pointer;
+}
+.set-name { font-size: 15px; font-weight: 600; letter-spacing: .01em; }
+.set-meta {
+  margin-left: auto; font-size: 12.5px; color: var(--muted);
+  max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.set-chev { flex: none; color: var(--muted); font-size: 16px; transition: transform .18s ease; }
+.set-item.open .set-chev { transform: rotate(90deg); }
+.set-body { padding: 0 16px 16px; }
+.set-item.open .set-head { padding-bottom: 10px; }
+
 /* 版本信息 */
 .ver-row {
   display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
