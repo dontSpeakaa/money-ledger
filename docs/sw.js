@@ -1,12 +1,12 @@
 /* 纯手机模式：静态资源离线可用，全部数据在 IndexedDB 里 */
-const CACHE = 'money-local-v4';
+const CACHE = 'money-local-v6';
 const SHELL = [
   './',
   'index.html',
-  'styles.css?v=7',
-  'app.js?v=7',
-  'ai-tools.js?v=7',
-  'local-api.js?v=7',
+  'styles.css?v=9',
+  'app.js?v=9',
+  'ai-tools.js?v=9',
+  'local-api.js?v=9',
   'manifest.webmanifest',
   'icons/icon.svg',
   'icons/icon-180.png',

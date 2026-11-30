@@ -78,6 +78,21 @@ npm run make-icons # 重新生成 PWA 图标
   别用 `readBody`，它会把音频当 utf8 解码，文件就废了。
 - 识别完直接 `sendChat(text)` 自动发送；录满 60 秒自动停。
 
+## 消费侦探的约定
+
+- 计算全在 `public/ai-tools.js` 的 `compareSpending` / `buildReview`（纯函数，不碰 DOM、
+  不发请求）。AI 工具、对话卡片、流水弹层、自动复盘卡都用这两个函数，别另写一份。
+- 数据只从 `/api/transactions?month=YYYY-MM` 拉，两种模式接口一致，**不新增后端接口**。
+- 「同期」口径：本月 1 号到 `throughDay`，对 上月 1 号到同一天；上月天数不够时取上月最后一天
+  （31 号对 2 月 → 2 月 28 日）。只有支出（`amount < 0`）参与对比，转账/收入不算。
+- 工具返回的卡片放在 `result.card`：`{ type: 'compare' | 'review', ... }`。`runChatTurn` 把
+  `card` 收集到消息的 `m.cards`，`chatMessageHtml` 用 `insightCardHtml` 渲染。
+- 查询类工具返回 `receipt: false`，不再单独发一张「✅ 回执」，避免和 AI 的回复重复。
+- 自动复盘：`maybeAutoReview()` 在上个月结束后第一次打开时跑，写入 `localStorage` 的
+  `money_review_v1(_local)` 记录已复盘月份，一个月只出现一次；上月没花钱就不出卡、也不记账。
+- 卡片上的点击：分类 → `openTxSheet`（两期流水，按分类过滤）；「看整月流水」→ `gotoMonth`。
+  弹层是 `#sheet`（`index.html`），点背景或「关闭」收起。
+
 ## 注意事项
 
 - 删除数据库时必须同时删掉 `-wal` 和 `-shm`，否则新库会被旧 WAL 干扰（见 `scripts/reset.js`）。

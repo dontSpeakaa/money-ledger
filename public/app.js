@@ -1,6 +1,13 @@
 /* 我的账本 - 前端逻辑（原生 JS，无依赖） */
 
-import { AI_TOOLS, buildSystemPrompt, runTool } from './ai-tools.js?v=7';
+import {
+  AI_TOOLS,
+  buildReview,
+  buildSystemPrompt,
+  daysInMonth,
+  monthKeyOf,
+  runTool,
+} from './ai-tools.js?v=9';
 
 // MONEY_MODE 由构建脚本注入：'local' 表示纯手机模式（数据存本机 IndexedDB），
 // 'server' 或未定义表示连后端。也支持 ?local=1 临时切换，方便在服务器上试本地模式。
@@ -22,7 +29,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=7').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=9').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -228,6 +235,7 @@ async function enterApp() {
   navigate('chat');
   render();
   hideSplash();
+  maybeAutoReview(); // 不 await：复盘卡晚一点出现就行，不能拖慢首屏
   loadToken(); // 不 await：只有设置页用到，不该拖慢首屏
   loadAiConfig().then(fillAiForm).catch(() => {});
 }
@@ -573,6 +581,7 @@ const AI_PRESETS = [
 const CHAT_SUGGESTIONS = [
   '午饭 38，地铁 6 块',
   '今天花了多少？',
+  '这个月怎么花多了？',
   '工资到账 12000',
   '我有一张招行卡，余额 12000',
 ];
@@ -635,16 +644,216 @@ function chatMessageHtml(m) {
     return `<div class="msg me"><div class="bubble">${esc(m.content)}</div></div>`;
   }
   const receipts = (m.actions || [])
+    .filter((a) => a.show !== false)
     .map(
       (a) =>
         `<div class="receipt ${a.ok === false ? 'bad' : ''}"><span class="rc-icon">${a.ok === false ? '⚠️' : '✅'}</span><span>${esc(a.summary)}</span></div>`,
     )
     .join('');
+  const cards = (m.cards || []).map(insightCardHtml).join('');
   const cta =
     m.cta === 'settings'
       ? '<button class="btn ghost block" data-goto="settings" style="margin-top:8px">去设置 AI 接口</button>'
       : '';
-  return `<div class="msg ai"><div class="bubble">${markdownLite(m.content)}${cta}</div>${receipts}</div>`;
+  return `<div class="msg ai"><div class="bubble">${markdownLite(m.content)}${cta}</div>${receipts}${cards}</div>`;
+}
+
+// ------------------------------------------------------------- 消费侦探卡片
+
+function monthShort(month) {
+  const year = String(month).slice(0, 4);
+  const m = Number(String(month).slice(5, 7));
+  return year === todayStr().slice(0, 4) ? `${m} 月` : `${year} 年 ${m} 月`;
+}
+
+const barWidth = (value, max) => Math.max(6, Math.round((Math.abs(value) / (max || 1)) * 100));
+
+function insightCardHtml(card) {
+  if (!card) return '';
+  return card.type === 'review' ? reviewCardHtml(card) : compareCardHtml(card);
+}
+
+function compareCardHtml(c) {
+  const up = c.delta > 0;
+  const headline = c.first_month
+    ? `${monthShort(c.month)}到 ${c.through_day} 号花了 ${money(c.current.expense)}`
+    : c.delta === 0
+      ? '和上月同期基本持平'
+      : `比上月同期${up ? '多' : '少'}花 ${money(Math.abs(c.delta))}`;
+  const sub = c.first_month
+    ? '上月同期还没有记账，没得比'
+    : c.top
+      ? `其中 ${c.top} 多了 ${money(c.top_delta)}`
+      : '各分类有增有减，总额差不多';
+  const max = Math.max(...c.categories.map((x) => Math.abs(x.delta)), 1);
+  const rows = c.categories
+    .slice(0, 4)
+    .map(
+      (x) => `<button class="insight-row" data-compare-month="${esc(c.month)}" data-compare-category="${esc(x.category)}">
+        <span class="ir-name">${categoryIcon(x.category)} ${esc(x.category)}</span>
+        <span class="ir-bar"><i class="${x.delta > 0 ? '' : 'down'}" style="width:${barWidth(x.delta, max)}%"></i></span>
+        <span class="ir-val ${x.delta > 0 ? 'neg' : 'pos'}">${x.delta > 0 ? '+' : '-'}${money(Math.abs(x.delta))}</span>
+      </button>`,
+    )
+    .join('');
+  return `<div class="insight">
+    <div class="insight-top">
+      <span class="insight-tag">🔍 消费侦探</span>
+      <span class="insight-when">${esc(monthShort(c.month))} 1–${c.through_day} 日 vs 上月同期</span>
+    </div>
+    <div class="insight-headline${up && !c.first_month ? ' up' : ''}">${esc(headline)}</div>
+    <p class="insight-sub">${esc(sub)}</p>
+    ${rows ? `<div class="insight-rows">${rows}</div>` : ''}
+    <button class="btn ghost block insight-more" data-compare-month="${esc(c.month)}">看两期流水</button>
+  </div>`;
+}
+
+function reviewCardHtml(r) {
+  const vs = r.vs_previous;
+  const bits = [];
+  if (vs) {
+    bits.push(
+      vs.delta > 0
+        ? `比 ${monthShort(vs.month)} 多 ${money(vs.delta)}`
+        : vs.delta < 0
+          ? `比 ${monthShort(vs.month)} 少 ${money(-vs.delta)}`
+          : `和 ${monthShort(vs.month)} 持平`,
+    );
+  }
+  bits.push(`日均 ${money(r.avg_per_day)}`);
+  if (r.biggest) bits.push(`最大一笔 ${r.biggest.category} ${money(r.biggest.amount)}`);
+  const max = Math.max(...r.top_categories.map((c) => c.share), 1);
+  const rows = r.top_categories
+    .map(
+      (c) => `<button class="insight-row" data-review-month="${esc(r.month)}" data-review-category="${esc(c.category)}">
+        <span class="ir-name">${categoryIcon(c.category)} ${esc(c.category)}</span>
+        <span class="ir-bar"><i style="width:${barWidth(c.share, max)}%"></i></span>
+        <span class="ir-val">${money(c.spent)}</span>
+      </button>`,
+    )
+    .join('');
+  return `<div class="insight review">
+    <div class="insight-top">
+      <span class="insight-tag">📅 ${esc(monthShort(r.month))}复盘</span>
+      <span class="insight-when">${r.active_days} 天有支出 · ${r.count} 笔</span>
+    </div>
+    <div class="insight-headline">${esc(monthShort(r.month))}花了 ${money(r.total_expense)}</div>
+    <p class="insight-sub">${esc(bits.join(' · '))}</p>
+    ${rows ? `<div class="insight-rows">${rows}</div>` : ''}
+    <button class="btn ghost block insight-more" data-review-month="${esc(r.month)}">看整月流水</button>
+  </div>`;
+}
+
+// --------------------------------------------------- 消费侦探：流水弹层
+
+function openSheet(html) {
+  const el = $('#sheet');
+  if (!el) return;
+  $('#sheet-body').innerHTML = html;
+  el.classList.remove('hidden');
+}
+
+function closeSheet() {
+  $('#sheet')?.classList.add('hidden');
+}
+
+async function monthRows(month) {
+  const data = await api(`/api/transactions?month=${month}&limit=2000`);
+  return data.transactions || [];
+}
+
+/**
+ * compare=true：本月 1 号到今天 对 上月同期，分两组列出来；
+ * compare=false：只看某个月的整月流水。
+ */
+async function openTxSheet({ month, category = null, compare = false }) {
+  const previousMonth = shiftMonth(month, -1);
+  const today = todayStr();
+  const throughDay = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth(month);
+  const title = category || '全部支出';
+  openSheet(`<h3 class="sheet-title">${esc(title)}</h3><p class="sheet-sub">正在算…</p>`);
+
+  const [curRows, prevRows] = await Promise.all([
+    monthRows(month),
+    compare ? monthRows(previousMonth) : Promise.resolve([]),
+  ]);
+
+  const pick = (rows, m) => {
+    const cutoff = compare ? Math.min(throughDay, daysInMonth(m)) : daysInMonth(m);
+    return rows
+      .filter(
+        (t) =>
+          Number(t.amount) < 0 &&
+          Number(t.date.slice(8, 10)) <= cutoff &&
+          (!category || t.category === category),
+      )
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  };
+  const total = (rows) => rows.reduce((s, t) => s - t.amount, 0);
+  const group = (m, rows) => {
+    const end = compare ? Math.min(throughDay, daysInMonth(m)) : daysInMonth(m);
+    return `<div class="cmp-group">
+      <div class="cmp-head"><span>${esc(monthShort(m))} 1–${end} 日</span><span>${money(total(rows))} · ${rows.length} 笔</span></div>
+      <div class="cmp-list">${rows.length ? rows.slice(0, 80).map(txRow).join('') : '<div class="empty">没有记录</div>'}</div>
+      ${rows.length > 80 ? `<p class="sheet-sub">还有 ${rows.length - 80} 笔没列出</p>` : ''}
+    </div>`;
+  };
+
+  openSheet(`
+    <h3 class="sheet-title">${esc(title)}</h3>
+    <p class="sheet-sub">${
+      compare
+        ? `${esc(monthShort(month))} 对 ${esc(monthShort(previousMonth))} 同期（1 号到 ${throughDay} 号）`
+        : `${esc(monthShort(month))}整月`
+    }</p>
+    ${group(month, pick(curRows, month))}
+    ${compare ? group(previousMonth, pick(prevRows, previousMonth)) : ''}
+    <button class="btn ghost block" data-sheet-close style="margin-top:14px">关闭</button>
+  `);
+}
+
+function gotoMonth(month) {
+  state.month = month;
+  state.filters = { q: '', accountId: null, category: null };
+  navigate('list');
+  reloadMonth();
+}
+
+// ------------------------------------------------- 消费侦探：月底自动复盘
+
+const REVIEW_KEY = LOCAL_MODE ? 'money_review_v1_local' : 'money_review_v1';
+let reviewChecked = false;
+
+/**
+ * 上个月结束后的第一次打开，自动把上个月的复盘卡放进对话（每月一次）。
+ * 上个月没花钱就不打扰，也不记「已复盘」，免得白占一次。
+ */
+async function maybeAutoReview() {
+  if (reviewChecked) return;
+  reviewChecked = true;
+  try {
+    const target = shiftMonth(monthKeyOf(todayStr()), -1);
+    if (localStorage.getItem(REVIEW_KEY) === target) return;
+    const rows = await monthRows(target);
+    if (!rows.some((t) => Number(t.amount) < 0)) return;
+    const previous = await monthRows(shiftMonth(target, -1));
+    const review = buildReview({
+      month: target,
+      transactions: rows,
+      previous,
+      throughDay: daysInMonth(target),
+    });
+    chatLog.push({
+      role: 'assistant',
+      content: `${monthShort(target)}结束了，帮你复盘一下：`,
+      cards: [{ type: 'review', ...review }],
+    });
+    saveChat();
+    localStorage.setItem(REVIEW_KEY, target);
+    if (state.view === 'chat') renderChat();
+  } catch {
+    /* 复盘失败不影响记账 */
+  }
 }
 
 function renderChat() {
@@ -726,6 +935,7 @@ async function runChatTurn() {
       .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
   ];
   const actions = [];
+  const cards = [];
   let mutated = false;
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
@@ -735,7 +945,7 @@ async function runChatTurn() {
     const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
 
     if (!calls.length) {
-      return { role: 'assistant', content: msg.content || '（没有回复）', actions, mutated };
+      return { role: 'assistant', content: msg.content || '（没有回复）', actions, cards, mutated };
     }
 
     messages.push({ role: 'assistant', content: msg.content || '', tool_calls: calls });
@@ -747,7 +957,12 @@ async function runChatTurn() {
         args = {};
       }
       const result = await runTool(call.function?.name, args, api, { today });
-      actions.push({ ok: result.ok !== false, summary: result.summary || call.function?.name });
+      actions.push({
+        ok: result.ok !== false,
+        summary: result.summary || call.function?.name,
+        show: result.receipt !== false,
+      });
+      if (result.card) cards.push(result.card);
       if (result.mutated) mutated = true;
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
       if (result.mutated) await refreshAll();
@@ -758,6 +973,7 @@ async function runChatTurn() {
     role: 'assistant',
     content: '这一步有点绕，我先停一下。可以分几次跟我说，我会一笔一笔记。',
     actions,
+    cards,
     mutated,
   };
 }
@@ -815,8 +1031,27 @@ $('#chat-input').addEventListener('keydown', (e) => {
 });
 $('#btn-chat-send').onclick = () => sendChat($('#chat-input').value);
 $('#chat-log').addEventListener('click', (e) => {
-  const s = e.target.closest('[data-suggest]');
-  if (s) sendChat(s.dataset.suggest);
+  const suggest = e.target.closest('[data-suggest]');
+  if (suggest) return sendChat(suggest.dataset.suggest);
+  const cmp = e.target.closest('[data-compare-month]');
+  if (cmp) {
+    return openTxSheet({
+      month: cmp.dataset.compareMonth,
+      category: cmp.dataset.compareCategory || null,
+      compare: true,
+    });
+  }
+  const rev = e.target.closest('[data-review-month]');
+  if (rev) {
+    const category = rev.dataset.reviewCategory || null;
+    return category
+      ? openTxSheet({ month: rev.dataset.reviewMonth, category })
+      : gotoMonth(rev.dataset.reviewMonth);
+  }
+});
+
+$('#sheet')?.addEventListener('click', (e) => {
+  if (e.target.id === 'sheet' || e.target.closest('[data-sheet-close]')) closeSheet();
 });
 $('#btn-chat-clear').onclick = () => {
   if (!chatLog.length) return toast('还没有对话');

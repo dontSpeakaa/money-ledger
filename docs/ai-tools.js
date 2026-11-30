@@ -82,6 +82,37 @@ export const AI_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'analyze_spending',
+      description:
+        '对比本月和上月同期的花销，找出多花 / 少花在哪些分类。用户问「这个月怎么花多了」「哪里花超了」「为什么这个月花这么多」时调用，会顺带弹出一张对比卡。',
+      parameters: {
+        type: 'object',
+        properties: {
+          month: { type: 'string', description: 'YYYY-MM，留空表示本月' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'month_review',
+      description:
+        '生成某个月的复盘：总支出、日均、最大一笔、分类占比、和上月比。用户说「复盘」「上个月花得怎么样」「帮我总结一下这个月」时调用，会弹出一张复盘卡。',
+      parameters: {
+        type: 'object',
+        properties: {
+          month: {
+            type: 'string',
+            description: 'YYYY-MM，留空表示本月；用户说「上个月」就传上个月',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'list_transactions',
       description: '按月份 / 关键词 / 分类 / 账户查流水。',
       parameters: {
@@ -251,7 +282,9 @@ export function buildSystemPrompt({ accounts = [], categories = [], today } = {}
     '6. 用户提到还不存在的账户，先用 create_account 建好再记账。',
     '7. 删除账户或流水前，必须先问一句确认。',
     '8. 记完账用一两句话确认：分类、金额、账户。不要输出 JSON，不要复述规则。',
-    '9. 与记账无关的问题简短回答即可。',
+    '9. 用户问「这个月怎么花多了」「哪里花超了」时调用 analyze_spending，照返回的数字说，不要自己编原因。',
+    '10. 用户说「复盘」「总结一下」时调用 month_review；只念卡上的重点，别再列一遍流水。',
+    '11. 与记账无关的问题简短回答即可。',
   ].join('\n');
 }
 
@@ -537,6 +570,271 @@ async function deleteTransaction(args, call) {
   return { ok: true, mutated: true, summary: `已删除流水 #${id}` };
 }
 
+// ------------------------------------------- 消费侦探：同期对比 / 月度复盘
+//
+// 纯计算，数据只来自 /api/transactions（两种模式接口一致），所以不用新增后端接口，
+// 服务器模式和纯手机模式的结果天然相同。前端（卡片、弹层）和 AI 工具共用这几个函数。
+
+export const monthKeyOf = (date) => String(date || '').slice(0, 7);
+
+export function shiftMonthKey(key, delta) {
+  const [y, m] = String(key).split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+}
+
+export function daysInMonth(key) {
+  const [y, m] = String(key).split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+/** '2026-11' → '11 月'；和今年不同年时带上年份。 */
+export function monthShortLabel(key, today = isoToday()) {
+  const year = String(key).slice(0, 4);
+  const m = Number(String(key).slice(5, 7));
+  return year === String(today).slice(0, 4) ? `${m} 月` : `${year} 年 ${m} 月`;
+}
+
+const dayOf = (date) => Number(String(date).slice(8, 10));
+
+/** 取截止日（含当天）之前的支出，按分类汇总。 */
+function expenseByCategory(rows, cutoff) {
+  const map = new Map();
+  let total = 0;
+  let count = 0;
+  for (const t of rows || []) {
+    const amount = Number(t.amount) || 0;
+    if (amount >= 0 || dayOf(t.date) > cutoff) continue;
+    const spent = round2(-amount);
+    total = round2(total + spent);
+    count += 1;
+    const cur = map.get(t.category) || { spent: 0, count: 0 };
+    cur.spent = round2(cur.spent + spent);
+    cur.count += 1;
+    map.set(t.category, cur);
+  }
+  return { total, count, map };
+}
+
+/**
+ * 同期对比：本月 1 号到 throughDay，对 上月 1 号到同一天。
+ * 上月天数不够时（31 号对 30 天的月）取上月最后一天。
+ */
+export function compareSpending({
+  current = [],
+  previous = [],
+  month,
+  previousMonth,
+  throughDay,
+} = {}) {
+  const curMonth = month || isoMonth();
+  const prevMonth = previousMonth || shiftMonthKey(curMonth, -1);
+  const day = Math.min(Math.max(Number(throughDay) || 1, 1), daysInMonth(curMonth));
+  const prevDay = Math.min(day, daysInMonth(prevMonth));
+  const cur = expenseByCategory(current, day);
+  const prev = expenseByCategory(previous, prevDay);
+
+  const names = new Set([...cur.map.keys(), ...prev.map.keys()]);
+  const categories = [...names]
+    .map((name) => {
+      const c = cur.map.get(name) || { spent: 0, count: 0 };
+      const p = prev.map.get(name) || { spent: 0, count: 0 };
+      return {
+        category: name,
+        current: c.spent,
+        previous: p.spent,
+        delta: round2(c.spent - p.spent),
+        current_count: c.count,
+        previous_count: p.count,
+      };
+    })
+    .filter((c) => c.delta !== 0)
+    .sort((a, b) => b.delta - a.delta);
+
+  const delta = round2(cur.total - prev.total);
+  const top = categories.find((c) => c.delta > 0) || null;
+  return {
+    month: curMonth,
+    previous_month: prevMonth,
+    through_day: day,
+    previous_through_day: prevDay,
+    current: { expense: cur.total, count: cur.count },
+    previous: { expense: prev.total, count: prev.count },
+    delta,
+    ratio: prev.total ? round2((delta / prev.total) * 100) : null,
+    first_month: prev.count === 0,
+    categories,
+    top: top ? top.category : null,
+    top_delta: top ? top.delta : 0,
+  };
+}
+
+/** 整月复盘：总支出、日均、最大一笔、分类占比、和上月比。 */
+export function buildReview({ month, transactions = [], previous = [], throughDay } = {}) {
+  const key = month || isoMonth();
+  const days = Math.min(Math.max(Number(throughDay) || daysInMonth(key), 1), daysInMonth(key));
+  let expense = 0;
+  let income = 0;
+  let count = 0;
+  const byCategory = new Map();
+  const activeDays = new Set();
+  let biggest = null;
+
+  for (const t of transactions || []) {
+    const amount = Number(t.amount) || 0;
+    if (amount > 0) {
+      income = round2(income + amount);
+      continue;
+    }
+    if (amount === 0) continue;
+    const spent = round2(-amount);
+    expense = round2(expense + spent);
+    count += 1;
+    activeDays.add(t.date);
+    const cur = byCategory.get(t.category) || { spent: 0, count: 0 };
+    cur.spent = round2(cur.spent + spent);
+    cur.count += 1;
+    byCategory.set(t.category, cur);
+    if (!biggest || spent > biggest.amount) {
+      biggest = { date: t.date, category: t.category, note: t.note || '', amount: spent };
+    }
+  }
+
+  const top = [...byCategory.entries()]
+    .map(([category, v]) => ({
+      category,
+      spent: v.spent,
+      count: v.count,
+      share: expense ? round2((v.spent / expense) * 100) : 0,
+    }))
+    .sort((a, b) => b.spent - a.spent)
+    .slice(0, 5);
+
+  const prevExpense = round2(
+    (previous || []).reduce((s, t) => s + (Number(t.amount) < 0 ? -Number(t.amount) : 0), 0),
+  );
+  return {
+    month: key,
+    days,
+    total_expense: expense,
+    total_income: income,
+    net: round2(income - expense),
+    count,
+    active_days: activeDays.size,
+    avg_per_day: days ? round2(expense / days) : 0,
+    biggest,
+    top_categories: top,
+    vs_previous: (previous || []).length
+      ? {
+          month: shiftMonthKey(key, -1),
+          expense: prevExpense,
+          delta: round2(expense - prevExpense),
+        }
+      : null,
+  };
+}
+
+async function monthRows(call, month) {
+  const data = await call(`/api/transactions?month=${month}&limit=2000`);
+  return data.transactions || [];
+}
+
+async function analyzeSpending(args, call, today) {
+  const month = normalizeMonth(args.month);
+  const previousMonth = shiftMonthKey(month, -1);
+  const throughDay = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth(month);
+  const [current, previous] = await Promise.all([
+    monthRows(call, month),
+    monthRows(call, previousMonth),
+  ]);
+  const insight = compareSpending({ current, previous, month, previousMonth, throughDay });
+
+  if (!insight.current.count && !insight.previous.count) {
+    return {
+      ok: true,
+      summary: `${monthShortLabel(month, today)}和上月同期都还没有支出，没得比。`,
+      card: null,
+    };
+  }
+
+  const curLabel = monthShortLabel(month, today);
+  const parts = [];
+  if (insight.first_month) {
+    parts.push(
+      `${curLabel}到 ${insight.through_day} 号花了 ${fmt(insight.current.expense)}，上月同期还没有记账，没得比`,
+    );
+  } else if (insight.delta > 0) {
+    parts.push(
+      `比上月同期多花 ${fmt(insight.delta)}（${curLabel}到 ${insight.through_day} 号共 ${fmt(insight.current.expense)}）`,
+    );
+  } else if (insight.delta < 0) {
+    parts.push(
+      `比上月同期少花 ${fmt(-insight.delta)}（${curLabel}到 ${insight.through_day} 号共 ${fmt(insight.current.expense)}）`,
+    );
+  } else {
+    parts.push(`和上月同期基本持平（都是 ${fmt(insight.current.expense)}）`);
+  }
+
+  const grown = insight.categories.filter((c) => c.delta > 0).slice(0, 3);
+  const shrunk = insight.categories.filter((c) => c.delta < 0).slice(-3).reverse();
+  if (grown.length) {
+    parts.push(`主要是${grown.map((c) => `${c.category}多 ${fmt(c.delta)}`).join('、')}`);
+  }
+  if (shrunk.length) {
+    parts.push(`${shrunk.map((c) => `${c.category}少 ${fmt(-c.delta)}`).join('、')}`);
+  }
+
+  return {
+    ok: true,
+    receipt: false,
+    summary: parts.join('；'),
+    card: { type: 'compare', ...insight },
+    delta: insight.delta,
+    top: insight.top,
+    top_delta: insight.top_delta,
+  };
+}
+
+async function monthReview(args, call, today) {
+  const month = normalizeMonth(args.month);
+  const previousMonth = shiftMonthKey(month, -1);
+  const throughDay = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth(month);
+  const [transactions, previous] = await Promise.all([
+    monthRows(call, month),
+    monthRows(call, previousMonth),
+  ]);
+  const review = buildReview({ month, transactions, previous, throughDay });
+  if (!review.count) {
+    return {
+      ok: true,
+      summary: `${monthShortLabel(month, today)}还没有支出记录，没什么可复盘的。`,
+      card: null,
+    };
+  }
+  const vs = review.vs_previous;
+  const prevLabel = vs ? monthShortLabel(vs.month, today) : '';
+  const vsText = !vs
+    ? ''
+    : vs.delta > 0
+      ? `，比 ${prevLabel}多 ${fmt(vs.delta)}`
+      : vs.delta < 0
+        ? `，比 ${prevLabel}少 ${fmt(-vs.delta)}`
+        : `，和 ${prevLabel}持平`;
+  const topText = review.top_categories
+    .slice(0, 3)
+    .map((c) => `${c.category} ${fmt(c.spent)}（${Math.round(c.share)}%）`)
+    .join('、');
+  const bigText = review.biggest
+    ? `，最大一笔 ${review.biggest.category} ${fmt(review.biggest.amount)}`
+    : '';
+  return {
+    ok: true,
+    receipt: false,
+    summary: `${monthShortLabel(month, today)}支出 ${fmt(review.total_expense)}${vsText}，日均 ${fmt(review.avg_per_day)}${bigText}${topText ? `；占比最高：${topText}` : ''}`,
+    card: { type: 'review', ...review },
+  };
+}
+
 /**
  * 执行一个工具调用。
  * call(path, opts) 与前端 api() 同签名，测试里可以直接接本地实现。
@@ -554,6 +852,10 @@ export async function runTool(name, args = {}, call, ctx = {}) {
         return await getMonthSummary(a, call);
       case 'list_transactions':
         return await listTransactions(a, call);
+      case 'analyze_spending':
+        return await analyzeSpending(a, call, today);
+      case 'month_review':
+        return await monthReview(a, call, today);
       case 'list_accounts':
         return await listAccounts(a, call);
       case 'create_account':

@@ -9,7 +9,9 @@
 import { createLocalApi, memoryDriver } from '../public/local-api.js';
 import {
   AI_TOOLS,
+  buildReview,
   buildSystemPrompt,
+  compareSpending,
   normalizeDate,
   pickAccount,
   runTool,
@@ -343,26 +345,31 @@ stubProvider((body) => {
   };
 });
 
-async function chatTurn(userText) {
+async function chatTurn(userText, callFn = call) {
   const messages = [
     { role: 'system', content: buildSystemPrompt({ today: TODAY }) },
     { role: 'user', content: userText },
   ];
   const actions = [];
+  const cards = [];
   for (let i = 0; i < 4; i += 1) {
-    const data = await call('/api/ai/chat', { method: 'POST', body: { messages, tools: AI_TOOLS } });
+    const data = await callFn('/api/ai/chat', {
+      method: 'POST',
+      body: { messages, tools: AI_TOOLS },
+    });
     const msg = data.choices[0].message;
-    if (!msg.tool_calls?.length) return { content: msg.content, actions };
+    if (!msg.tool_calls?.length) return { content: msg.content, actions, cards };
     messages.push({ role: 'assistant', content: msg.content || '', tool_calls: msg.tool_calls });
     for (const c of msg.tool_calls) {
-      const result = await runTool(c.function.name, JSON.parse(c.function.arguments), call, {
+      const result = await runTool(c.function.name, JSON.parse(c.function.arguments), callFn, {
         today: TODAY,
       });
       actions.push({ ok: result.ok !== false, summary: result.summary });
+      if (result.card) cards.push(result.card);
       messages.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(result) });
     }
   }
-  return { content: '超时', actions };
+  return { content: '超时', actions, cards };
 }
 
 const turn = await chatTurn('刚买了杯咖啡 25.5');
@@ -456,6 +463,152 @@ await expectError(
   () => call2('/api/ai/transcribe', { method: 'POST', body: { audio: clip() } }),
   502,
 );
+
+console.log('== 10. 消费侦探：同期对比 / 复盘 / 卡片 ==');
+
+const cmp = compareSpending({
+  month: '2026-11',
+  throughDay: 27,
+  current: [
+    { date: '2026-11-02', category: '打车', amount: -80 },
+    { date: '2026-11-10', category: '打车', amount: -200 },
+    { date: '2026-11-12', category: '餐饮', amount: -100 },
+    { date: '2026-11-29', category: '打车', amount: -999 },
+  ],
+  previous: [
+    { date: '2026-10-05', category: '打车', amount: -100 },
+    { date: '2026-10-09', category: '餐饮', amount: -150 },
+    { date: '2026-10-28', category: '打车', amount: -500 },
+  ],
+});
+check('本月只算到同期那天', cmp.current.expense, 380);
+check('上月也只算到同一天', cmp.previous.expense, 250);
+check('差额', cmp.delta, 130);
+check('多花最多的分类', cmp.top, '打车');
+check('该分类的差额', cmp.top_delta, 180);
+check('分类按差额降序', cmp.categories.map((c) => c.category), ['打车', '餐饮']);
+check('少花的分类是负数', cmp.categories[1].delta, -50);
+
+const leap = compareSpending({
+  month: '2026-03',
+  throughDay: 31,
+  current: [{ date: '2026-03-31', category: '餐饮', amount: -10 }],
+  previous: [
+    { date: '2026-02-27', category: '餐饮', amount: -3 },
+    { date: '2026-02-28', category: '餐饮', amount: -7 },
+  ],
+});
+check('上月天数不够时对齐月末', leap.previous_through_day, 28);
+check('月末那天的账也算进同期', leap.previous.expense, 10);
+
+const review = buildReview({
+  month: '2026-10',
+  transactions: [
+    { date: '2026-10-01', category: '工资', amount: 12000 },
+    { date: '2026-10-05', category: '打车', amount: -100 },
+    { date: '2026-10-28', category: '打车', amount: -500 },
+    { date: '2026-10-09', category: '餐饮', amount: -150 },
+  ],
+  previous: [{ date: '2026-09-10', category: '餐饮', amount: -600 }],
+});
+check('复盘总支出', review.total_expense, 750);
+check('复盘总收入', review.total_income, 12000);
+check('日均按整月天数', review.avg_per_day, 24.19);
+check('最大一笔', [review.biggest.category, review.biggest.amount], ['打车', 500]);
+check(
+  '分类占比',
+  review.top_categories.map((c) => [c.category, c.share]),
+  [
+    ['打车', 80],
+    ['餐饮', 20],
+  ],
+);
+check('和上月比', review.vs_previous.delta, 150);
+
+// 工具层：真的走 /api/transactions 取数，不另开后门
+const api3 = createLocalApi(memoryDriver());
+const call3 = (path, opts) => api3.handle(path, opts);
+await call3('/api/setup', { method: 'POST', body: { username: 'me', password: 'demo123456' } });
+const cash = (await call3('/api/accounts', { method: 'POST', body: { name: '现金', initial_balance: 5000 } }))
+  .id;
+const spend = (date, category, amount) =>
+  call3('/api/transactions', {
+    method: 'POST',
+    body: { account_id: cash, date, category, amount: -amount },
+  });
+await spend('2026-10-05', '打车', 100);
+await spend('2026-10-09', '餐饮', 150);
+await spend('2026-11-03', '打车', 380);
+await spend('2026-11-12', '餐饮', 100);
+
+const detective = await runTool('analyze_spending', {}, call3, { today: TODAY });
+check('卡片类型', detective.card.type, 'compare');
+check('两期合计', [detective.card.current.expense, detective.card.previous.expense], [480, 250]);
+check('多花金额', detective.card.delta, 230);
+check('指出多花最多的分类', detective.card.top, '打车');
+ok('摘要点出打车', detective.summary.includes('打车'));
+ok('摘要带金额', detective.summary.includes('230.00'));
+
+const reviewTool = await runTool('month_review', { month: '2026-10' }, call3, { today: TODAY });
+check('复盘卡类型', reviewTool.card.type, 'review');
+check('复盘总支出', reviewTool.card.total_expense, 250);
+ok('复盘摘要含日均', reviewTool.summary.includes('日均'));
+check('没有支出的月份不出卡', (await runTool('month_review', { month: '2026-08' }, call3, { today: TODAY })).card, null);
+
+// 卡片要能跟着这一轮对话回到前端
+await call3('/api/ai/config', {
+  method: 'POST',
+  body: { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', api_key: 'sk-detective' },
+});
+let step2 = 0;
+stubProvider((body) => {
+  step2 += 1;
+  if (step2 === 1) {
+    return {
+      json: {
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                {
+                  id: 'call_detective',
+                  type: 'function',
+                  function: { name: 'analyze_spending', arguments: '{}' },
+                },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      },
+    };
+  }
+  const toolMsg = body.messages.find((m) => m.role === 'tool');
+  return {
+    json: {
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: toolMsg ? '比上月同期多花 ¥230.00，主要是打车。' : '缺少工具结果',
+          },
+          finish_reason: 'stop',
+        },
+      ],
+    },
+  };
+});
+
+const turn2 = await chatTurn('这个月怎么花多了？', call3);
+check('卡片跟着消息回到前端', turn2.cards.length, 1);
+check('前端拿到的是对比卡', turn2.cards[0].type, 'compare');
+ok('模型看得到工具算出来的数', turn2.content.includes('230'));
+check('查询类工具不发回执', detective.receipt, false);
+check('记账工具照旧发回执', turn.actions[0].ok, true);
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);
