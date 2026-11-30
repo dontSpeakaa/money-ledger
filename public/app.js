@@ -5,9 +5,11 @@ import {
   buildReview,
   buildSystemPrompt,
   daysInMonth,
+  listTrips,
   monthKeyOf,
   runTool,
-} from './ai-tools.js?v=9';
+  setTripStore,
+} from './ai-tools.js?v=10';
 
 // MONEY_MODE 由构建脚本注入：'local' 表示纯手机模式（数据存本机 IndexedDB），
 // 'server' 或未定义表示连后端。也支持 ?local=1 临时切换，方便在服务器上试本地模式。
@@ -15,6 +17,13 @@ const LOCAL_MODE =
   window.MONEY_MODE === 'local' ||
   new URLSearchParams(location.search).get('local') === '1';
 let localApi = null;
+
+// 行程（旅游 / 出差）只有名字和起止日期，存在本机就够了，不占账本接口。
+const TRIP_KEY = LOCAL_MODE ? 'money_trips_v1_local' : 'money_trips_v1';
+setTripStore({
+  load: () => JSON.parse(localStorage.getItem(TRIP_KEY) || '[]'),
+  save: (list) => localStorage.setItem(TRIP_KEY, JSON.stringify(list)),
+});
 
 // 刷新时不要让浏览器恢复上次的滚动位置，对话页自己决定停在哪（最下面）。
 try {
@@ -29,7 +38,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=9').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=10').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -582,6 +591,7 @@ const CHAT_SUGGESTIONS = [
   '午饭 38，地铁 6 块',
   '今天花了多少？',
   '这个月怎么花多了？',
+  '我周六去旅游了',
   '工资到账 12000',
   '我有一张招行卡，余额 12000',
 ];
@@ -670,6 +680,7 @@ const barWidth = (value, max) => Math.max(6, Math.round((Math.abs(value) / (max 
 
 function insightCardHtml(card) {
   if (!card) return '';
+  if (card.type === 'trip') return tripCardHtml(card);
   return card.type === 'review' ? reviewCardHtml(card) : compareCardHtml(card);
 }
 
@@ -744,6 +755,43 @@ function reviewCardHtml(r) {
   </div>`;
 }
 
+// ------------------------------------------------------------- 行程卡片
+
+const shortDate = (date) => {
+  const d = String(date || '');
+  return `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+};
+
+function tripCardHtml(t) {
+  const when = t.ongoing
+    ? `${shortDate(t.start)} 起 · 第 ${t.days} 天`
+    : `${shortDate(t.start)}–${shortDate(t.end)} · ${t.days} 天`;
+  const bits = [`日均 ${money(t.avg_per_day)}`];
+  if (t.biggest) bits.push(`最大一笔 ${t.biggest.category} ${money(t.biggest.amount)}`);
+  if (t.active_days) bits.push(`${t.active_days} 天有支出`);
+  const max = Math.max(...t.categories.map((c) => c.share), 1);
+  const rows = t.categories
+    .slice(0, 4)
+    .map(
+      (c) => `<button class="insight-row" data-trip-id="${esc(t.id)}" data-trip-category="${esc(c.category)}">
+        <span class="ir-name">${categoryIcon(c.category)} ${esc(c.category)}</span>
+        <span class="ir-bar"><i style="width:${barWidth(c.share, max)}%"></i></span>
+        <span class="ir-val">${money(c.spent)}</span>
+      </button>`,
+    )
+    .join('');
+  return `<div class="insight trip">
+    <div class="insight-top">
+      <span class="insight-tag">✈️ ${esc(t.name)}之旅${t.ongoing ? ' · 进行中' : ''}</span>
+      <span class="insight-when">${esc(when)}</span>
+    </div>
+    <div class="insight-headline">一共花了 ${money(t.total)}</div>
+    <p class="insight-sub">${esc(bits.join(' · '))}</p>
+    ${rows ? `<div class="insight-rows">${rows}</div>` : '<p class="insight-sub">这趟还没有支出记录</p>'}
+    <button class="btn ghost block insight-more" data-trip-id="${esc(t.id)}">看这趟的流水</button>
+  </div>`;
+}
+
 // --------------------------------------------------- 消费侦探：流水弹层
 
 function openSheet(html) {
@@ -808,6 +856,45 @@ async function openTxSheet({ month, category = null, compare = false }) {
     }</p>
     ${group(month, pick(curRows, month))}
     ${compare ? group(previousMonth, pick(prevRows, previousMonth)) : ''}
+    <button class="btn ghost block" data-sheet-close style="margin-top:14px">关闭</button>
+  `);
+}
+
+/** 一趟行程的流水：按起止日期取，转账不算。 */
+async function openTripSheet({ tripId, category = null }) {
+  const trip = listTrips().find((t) => t.id === tripId);
+  if (!trip) return;
+  const start = trip.start;
+  const end = trip.end || todayStr();
+  const title = category || `${trip.name}之旅`;
+  openSheet(`<h3 class="sheet-title">${esc(title)}</h3><p class="sheet-sub">正在算…</p>`);
+
+  const months = [];
+  for (let m = monthKeyOf(start); m <= monthKeyOf(end) && months.length < 24; m = shiftMonth(m, 1)) {
+    months.push(m);
+  }
+  const lists = await Promise.all(months.map((m) => monthRows(m)));
+  const rows = lists
+    .flat()
+    .filter(
+      (t) =>
+        t.date >= start &&
+        t.date <= end &&
+        Number(t.amount) < 0 &&
+        t.category !== '转账' &&
+        (!category || t.category === category),
+    )
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  const total = rows.reduce((s, t) => s - t.amount, 0);
+
+  openSheet(`
+    <h3 class="sheet-title">${esc(title)}</h3>
+    <p class="sheet-sub">${esc(trip.name)}之旅 · ${esc(shortDate(start))}${trip.end ? `–${esc(shortDate(end))}` : ' 起至今'}</p>
+    <div class="cmp-group">
+      <div class="cmp-head"><span>${category ? esc(category) : '全部支出'}</span><span>${money(total)} · ${rows.length} 笔</span></div>
+      <div class="cmp-list">${rows.length ? rows.slice(0, 100).map(txRow).join('') : '<div class="empty">这趟还没有记录</div>'}</div>
+      ${rows.length > 100 ? `<p class="sheet-sub">还有 ${rows.length - 100} 笔没列出</p>` : ''}
+    </div>
     <button class="btn ghost block" data-sheet-close style="margin-top:14px">关闭</button>
   `);
 }
@@ -1039,6 +1126,13 @@ $('#chat-log').addEventListener('click', (e) => {
       month: cmp.dataset.compareMonth,
       category: cmp.dataset.compareCategory || null,
       compare: true,
+    });
+  }
+  const trip = e.target.closest('[data-trip-id]');
+  if (trip) {
+    return openTripSheet({
+      tripId: trip.dataset.tripId,
+      category: trip.dataset.tripCategory || null,
     });
   }
   const rev = e.target.closest('[data-review-month]');

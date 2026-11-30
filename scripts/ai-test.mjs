@@ -11,10 +11,14 @@ import {
   AI_TOOLS,
   buildReview,
   buildSystemPrompt,
+  buildTripReport,
   compareSpending,
+  listTrips,
   normalizeDate,
   pickAccount,
   runTool,
+  setTripStore,
+  tripDays,
 } from '../public/ai-tools.js';
 
 let pass = 0;
@@ -64,7 +68,7 @@ const call = (path, opts) => api.handle(path, opts);
 
 console.log('== 1. 工具定义与提示词 ==');
 
-const names = AI_TOOLS.map((t) => t.function.name);
+const toolNames = AI_TOOLS.map((t) => t.function.name);
 for (const n of [
   'record_transaction',
   'get_daily_summary',
@@ -77,7 +81,7 @@ for (const n of [
   'transfer_money',
   'delete_transaction',
 ]) {
-  ok(`工具 ${n} 已注册`, names.includes(n));
+  ok(`工具 ${n} 已注册`, toolNames.includes(n));
 }
 ok('每个工具都有 JSON Schema', AI_TOOLS.every((t) => t.function.parameters?.type === 'object'));
 check('日期「今天」归一化', normalizeDate('今天', TODAY), TODAY);
@@ -609,6 +613,104 @@ check('前端拿到的是对比卡', turn2.cards[0].type, 'compare');
 ok('模型看得到工具算出来的数', turn2.content.includes('230'));
 check('查询类工具不发回执', detective.receipt, false);
 check('记账工具照旧发回执', turn.actions[0].ok, true);
+
+console.log('== 11. 行程账本：旅游花了多少 ==');
+
+const tripCalc = buildTripReport({
+  trip: { id: 't1', name: '云南', start: '2026-11-21', end: '2026-11-24' },
+  today: TODAY,
+  transactions: [
+    { date: '2026-11-20', category: '餐饮', amount: -999 },
+    { date: '2026-11-21', category: '旅行', amount: -1200 },
+    { date: '2026-11-22', category: '住宿', amount: -800 },
+    { date: '2026-11-22', category: '餐饮', amount: -200 },
+    { date: '2026-11-23', category: '转账', amount: -500 },
+    { date: '2026-11-23', category: '工资', amount: 3000 },
+    { date: '2026-11-24', category: '打车', amount: -100 },
+    { date: '2026-11-25', category: '餐饮', amount: -50 },
+  ],
+});
+check('只算起止区间内的支出', tripCalc.total, 2300);
+check('笔数', tripCalc.count, 4);
+check('天数含首尾', tripCalc.days, 4);
+check('日均按天数摊', tripCalc.avg_per_day, 575);
+check('最大一笔', [tripCalc.biggest.category, tripCalc.biggest.amount], ['旅行', 1200]);
+check('分类按金额降序', tripCalc.categories.map((c) => c.category), ['旅行', '住宿', '餐饮', '打车']);
+check('占比', tripCalc.categories[0].share, 52.17);
+check('转账和收入不算', tripCalc.categories.some((c) => c.category === '转账' || c.category === '工资'), false);
+check('行程天数（进行中算到今天）', tripDays({ start: '2026-11-21' }, TODAY), 7);
+
+// 行程存在注入的存储里（浏览器是 localStorage），测试用内存版
+const tripData = [];
+setTripStore({
+  load: () => tripData,
+  save: (list) => {
+    tripData.length = 0;
+    tripData.push(...list);
+  },
+});
+check('一开始没有行程', listTrips().length, 0);
+
+const api4 = createLocalApi(memoryDriver());
+const call4 = (path, opts) => api4.handle(path, opts);
+await call4('/api/setup', { method: 'POST', body: { username: 'me', password: 'demo123456' } });
+const cash4 = (await call4('/api/accounts', { method: 'POST', body: { name: '现金', initial_balance: 10000 } }))
+  .id;
+const spend4 = (date, category, amount) =>
+  call4('/api/transactions', {
+    method: 'POST',
+    body: { account_id: cash4, date, category, amount: -amount },
+  });
+await spend4('2026-11-21', '旅行', 1200);
+await spend4('2026-11-22', '住宿', 800);
+await spend4('2026-11-24', '餐饮', 200);
+await spend4('2026-11-25', '餐饮', 50);
+
+const noTrip = await runTool('trip_report', {}, call4, { today: TODAY });
+check('还没开始行程时不出卡', noTrip.card, null);
+ok('提示怎么开始一趟', noTrip.summary.includes('去云南旅游'));
+
+const started = await runTool('start_trip', { name: '云南', start: '2026-11-21' }, call4, { today: TODAY });
+check('开始后是进行中', [started.trip.name, started.trip.start, started.trip.end], ['云南', '2026-11-21', null]);
+ok('摘要说清从哪天算', started.summary.includes('2026-11-21'));
+ok('系统提示带上当前行程', buildSystemPrompt({ today: TODAY }).includes('云南（2026-11-21 起，进行中）'));
+
+const inTrip = await runTool(
+  'record_transaction',
+  { items: [{ amount: 200, direction: 'expense', category: '餐饮', note: '晚饭', date: '2026-11-23' }] },
+  call4,
+  { today: TODAY },
+);
+ok('行程期间记账会标注算进哪趟', inTrip.summary.includes('云南'));
+
+const ongoing = await runTool('trip_report', {}, call4, { today: TODAY });
+check('行程卡类型', ongoing.card.type, 'trip');
+check('进行中：算到今天为止的全部支出', ongoing.card.total, 2450);
+check('进行中的天数', ongoing.card.days, 7);
+check('进行中标记', ongoing.card.ongoing, true);
+ok('摘要带总额', ongoing.summary.includes('2450.00'));
+
+const ended = await runTool('end_trip', { end: '2026-11-24' }, call4, { today: TODAY });
+check('结束后不再进行中', ended.card.ongoing, false);
+check('结束后只算到结束那天（11-25 那笔不算）', ended.card.total, 2400);
+check('结束后笔数', ended.card.count, 4);
+check('结束后天数', ended.card.days, 4);
+check('结束时间写回存储', listTrips()[0].end, '2026-11-24');
+ok('结束摘要带总额', ended.summary.includes('2400.00'));
+
+const byName = await runTool('trip_report', { name: '云南' }, call4, { today: TODAY });
+check('按名字查同一趟', byName.card.total, 2400);
+check('名字对不上不出卡', (await runTool('trip_report', { name: '西藏' }, call4, { today: TODAY })).card, null);
+
+await runTool('start_trip', { name: '三亚', start: '2026-11-26' }, call4, { today: TODAY });
+check('已经结束的行程不会被改写', listTrips()[0].end, '2026-11-24');
+await runTool('start_trip', { name: '西藏', start: '2026-11-28' }, call4, { today: TODAY });
+check('新行程会把进行中的上一趟收尾到前一天', listTrips().find((t) => t.name === '三亚').end, '2026-11-27');
+const empty = await runTool('end_trip', {}, call4, { today: TODAY });
+check('没花钱的行程也出卡', [empty.card.total, empty.card.count], [0, 0]);
+ok('没花钱时说清楚', empty.summary.includes('没有支出记录'));
+
+check('三个行程工具都注册了', ['start_trip', 'end_trip', 'trip_report'].filter((n) => !toolNames.includes(n)), []);
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

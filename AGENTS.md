@@ -93,6 +93,19 @@ npm run make-icons # 重新生成 PWA 图标
 - 卡片上的点击：分类 → `openTxSheet`（两期流水，按分类过滤）；「看整月流水」→ `gotoMonth`。
   弹层是 `#sheet`（`index.html`），点背景或「关闭」收起。
 
+## 行程账本的约定
+
+- 一趟行程 = `{ id, name, start, end|null }`，`end` 为空表示进行中（算到今天）。
+  存在 `localStorage` 的 `money_trips_v1(_local)`，通过 `setTripStore({ load, save })`
+  注入 `ai-tools.js`；**不要**给 `transactions` 加字段，也不新增后端接口。
+- 归属按日期算：行程起止日期之间的支出（`amount < 0`，`category !== '转账'`）。
+  `buildTripReport` 是纯函数，AI 工具和卡片共用，改口径只改这一处。
+- 三个工具：`start_trip`（开一趟，若已有进行中的会把它收尾到前一天）、
+  `end_trip`（收尾并出卡）、`trip_report`（按名字或默认最近/进行中的一趟出卡）。
+  返回 `card: { type: 'trip', ...report }`，`chatMessageHtml` 用 `tripCardHtml` 渲染。
+- 卡片点击：分类 → `openTripSheet({ tripId, category })`；「看这趟的流水」→ 同函数不带分类。
+- 行程期间记账时，`record_transaction` 的摘要会补一句「已算进「X」之旅」，别在别处再拼一遍。
+
 ## 注意事项
 
 - 删除数据库时必须同时删掉 `-wal` 和 `-shm`，否则新库会被旧 WAL 干扰（见 `scripts/reset.js`）。

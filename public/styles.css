@@ -424,6 +424,7 @@ body.chat-active .chat-log { padding-bottom: 96px; }
 .ir-bar i { display: block; height: 100%; border-radius: 3px; background: var(--neg); }
 .ir-bar i.down { background: var(--pos); }
 .insight.review .ir-bar i { background: var(--accent); }
+.insight.trip .ir-bar i { background: var(--accent); }
 .ir-val { font-variant-numeric: tabular-nums; font-weight: 600; }
 .ir-val.neg { color: var(--neg); }
 .ir-val.pos { color: var(--pos); }
