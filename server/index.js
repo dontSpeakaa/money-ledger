@@ -37,6 +37,7 @@ import {
   checkApiToken,
   parseCookies,
 } from './auth.js';
+import { fetchProvider } from '../public/ai-retry.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = join(ROOT, 'public');
@@ -466,26 +467,21 @@ async function callAiProvider({ messages, tools }) {
     payload.tool_choice = 'auto';
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
-  let res;
   let text;
   try {
-    res = await fetch(chatCompletionsUrl(cfg.base_url), {
+    // 限流（429）自动重试两次，重试节奏和提示都在 public/ai-retry.js。
+    ({ text } = await fetchProvider(chatCompletionsUrl(cfg.base_url), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${cfg.api_key}`,
       },
       body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    text = await res.text();
+    }));
   } catch (err) {
+    if (err.status) throw new HttpError(err.status, err.message);
     const reason = err.name === 'AbortError' ? '请求超时（60 秒）' : err.message;
     throw new HttpError(502, `连不上 AI 接口：${reason}`);
-  } finally {
-    clearTimeout(timer);
   }
 
   let data = null;
@@ -493,11 +489,6 @@ async function callAiProvider({ messages, tools }) {
     data = text ? JSON.parse(text) : null;
   } catch {
     data = null;
-  }
-  if (!res.ok) {
-    const detail =
-      data?.error?.message || data?.message || String(text || '').slice(0, 300) || '未知错误';
-    throw new HttpError(502, `AI 接口返回错误（${res.status}）：${detail}`);
   }
   if (!data) throw new HttpError(502, 'AI 接口返回的不是 JSON，请检查接口地址');
   return data;

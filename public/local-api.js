@@ -10,6 +10,8 @@
  * 这样同一份业务逻辑可以在 node 里跑真实测试。
  */
 
+import { fetchProvider } from './ai-retry.js';
+
 export const DEFAULT_CATEGORIES = [
   ['餐饮', 'expense', '🍜'],
   ['买菜', 'expense', '🛒'],
@@ -463,29 +465,24 @@ async function callAiProviderIn(cfg, body) {
     payload.tool_choice = 'auto';
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
-  let res;
   let text;
   try {
-    res = await fetch(chatCompletionsUrlIn(cfg.base_url), {
+    // 限流（429）自动重试两次，节奏和提示和服务器模式共用 public/ai-retry.js。
+    ({ text } = await fetchProvider(chatCompletionsUrlIn(cfg.base_url), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${cfg.api_key}`,
       },
       body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    text = await res.text();
+    }));
   } catch (err) {
+    if (err.status) throw new LocalError(err.status, err.message);
     const reason = err.name === 'AbortError' ? '请求超时（60 秒）' : err.message;
     throw new LocalError(
       502,
       `连不上 AI 接口：${reason}。纯手机模式是浏览器直连，服务商不允许跨域时请改用服务器模式。`,
     );
-  } finally {
-    clearTimeout(timer);
   }
 
   let data = null;
@@ -493,11 +490,6 @@ async function callAiProviderIn(cfg, body) {
     data = text ? JSON.parse(text) : null;
   } catch {
     data = null;
-  }
-  if (!res.ok) {
-    const detail =
-      data?.error?.message || data?.message || String(text || '').slice(0, 300) || '未知错误';
-    throw new LocalError(502, `AI 接口返回错误（${res.status}）：${detail}`);
   }
   if (!data) throw new LocalError(502, 'AI 接口返回的不是 JSON，请检查接口地址');
   return data;

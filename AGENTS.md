@@ -70,6 +70,10 @@ npm run make-icons # 重新生成 PWA 图标
   合同测试会比对结构。
 - 服务器模式由服务端 `fetch` 服务商（Key 不出服务端）；纯手机模式浏览器直连，要求对方允许 CORS。
   错误信息里不要带 Key 或 Authorization 头。
+- 请求服务商统一走 `public/ai-retry.js` 的 `fetchProvider`（两条路径共用）：429 / 503 / 529
+  按 1.5s → 4s 退避重试，最多 3 次，尊重 `Retry-After`；报错文案由 `describeAiError` 生成。
+  429 原样透传给前端，前端据此在气泡上给「再试一次」，其余错误归一成 502。
+  别在 server/local 里各自写 fetch，否则两边提示会走偏。
 - 日期沿用全项目的 UTC 口径（`toISOString().slice(0,10)`），别在 AI 层单独换成本地时区。
 
 ## 语音输入的约定

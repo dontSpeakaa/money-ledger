@@ -11,6 +11,13 @@ import { AI_PROVIDERS } from '../public/ai-providers.js';
 import { createLocalApi, memoryDriver } from '../public/local-api.js';
 import { parseSwVersion, versionState } from '../public/version.js';
 import {
+  MAX_ATTEMPTS,
+  describeAiError,
+  fetchProvider,
+  nextRetryDelay,
+  parseRetryAfter,
+} from '../public/ai-retry.js';
+import {
   AI_TOOLS,
   buildReview,
   buildSystemPrompt,
@@ -774,6 +781,114 @@ const applyBody = appSrc.slice(
 );
 ok('选服务商时不清空 Key 输入框', applyBody.length > 0 && !/ai-key'\)\.value\s*=/.test(applyBody));
 ok('同一家服务商复用已存的 Key', /function savedKeyFor/.test(appSrc) && /normBase\(cfg\.base_url\)/.test(appSrc));
+
+console.log('== 14. 限流 429：自动重试 + 说人话的提示 ==');
+
+check('Retry-After 秒数', parseRetryAfter('3'), 3);
+check('Retry-After 缺失', parseRetryAfter(''), 0);
+check('Retry-After 是过去的日期', parseRetryAfter('Wed, 21 Oct 2015 07:28:00 GMT'), 0);
+const future = Math.round((Date.now() + 6000) / 1000);
+const futureHeader = new Date(future * 1000).toUTCString();
+ok('Retry-After 是日期就换算成秒', Math.abs(parseRetryAfter(futureHeader) - 6) <= 2);
+
+check('429 第一次失败等 1.5 秒', nextRetryDelay({ status: 429, failures: 1 }), 1500);
+check('429 第二次失败等 4 秒', nextRetryDelay({ status: 429, failures: 2 }), 4000);
+check('试满 3 次就不再试', nextRetryDelay({ status: 429, failures: 3 }), 0);
+check('503 / 529 也重试', [nextRetryDelay({ status: 503, failures: 1 }), nextRetryDelay({ status: 529, failures: 1 })], [1500, 1500]);
+check('400 不重试', nextRetryDelay({ status: 400, failures: 1 }), 0);
+check('服务商给了 Retry-After 就听它的', nextRetryDelay({ status: 429, failures: 1, retryAfterSec: 8 }), 8000);
+check('但最多等 10 秒', nextRetryDelay({ status: 429, failures: 1, retryAfterSec: 60 }), 10000);
+
+const limitMsg = describeAiError({ status: 429, detail: '您的账户已达到速率限制' });
+ok('429 提示说清是限流', /限流/.test(limitMsg) && /429/.test(limitMsg));
+ok('429 提示告诉用户怎么办', /等半分钟/.test(limitMsg) && /换一家/.test(limitMsg));
+ok('429 提示带上服务商原话', limitMsg.includes('您的账户已达到速率限制'));
+ok('重试过会说重试过', /自动重试过/.test(describeAiError({ status: 429, retried: true })));
+ok('401 提示检查 Key', /Key/.test(describeAiError({ status: 401 })));
+ok('404 提示检查地址和模型', /接口地址/.test(describeAiError({ status: 404 })));
+ok('500 提示服务商出问题', /服务商那边/.test(describeAiError({ status: 500 })));
+
+const fakeRes = (status, body = '', headers = {}) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  text: async () => body,
+  headers: { get: (k) => headers[String(k).toLowerCase()] ?? null },
+});
+
+// 连续 3 次 429：重试两次后放弃，错误状态是 429，等的是 1.5s + 4s
+{
+  const waits = [];
+  let calls = 0;
+  let thrown = null;
+  try {
+    await fetchProvider(
+      'https://example.test/chat/completions',
+      { method: 'POST' },
+      {
+        fetchImpl: async () => {
+          calls += 1;
+          return fakeRes(429, JSON.stringify({ error: { message: '您的账户已达到速率限制，请您控制请求频率' } }));
+        },
+        sleepImpl: async (ms) => waits.push(ms),
+      },
+    );
+  } catch (err) {
+    thrown = err;
+  }
+  check('一直 429 会试满 3 次', calls, MAX_ATTEMPTS);
+  check('重试的等待节奏', waits, [1500, 4000]);
+  check('最后抛出的状态是 429（前端好识别）', thrown?.status, 429);
+  ok('错误信息说清是限流', /限流/.test(thrown?.message || ''));
+}
+
+// 第二次就成功：说明重试真的救回来了
+{
+  let calls = 0;
+  const waits = [];
+  const out = await fetchProvider(
+    'https://example.test/chat/completions',
+    {},
+    {
+      fetchImpl: async () => {
+        calls += 1;
+        return calls === 1
+          ? fakeRes(429, '{"error":{"message":"rate limit"}}', { 'retry-after': '2' })
+          : fakeRes(200, '{"choices":[{"message":{"content":"记好了"}}]}');
+      },
+      sleepImpl: async (ms) => waits.push(ms),
+    },
+  );
+  check('限流后重试成功', calls, 2);
+  check('按 Retry-After 等 2 秒', waits, [2000]);
+  ok('返回的是成功的那次内容', out.text.includes('记好了'));
+}
+
+// 非限流错误不重试，直接抛
+{
+  let calls = 0;
+  let thrown = null;
+  try {
+    await fetchProvider('https://example.test/x', {}, {
+      fetchImpl: async () => {
+        calls += 1;
+        return fakeRes(400, '{"error":{"message":"bad request"}}');
+      },
+      sleepImpl: async () => {},
+    });
+  } catch (err) {
+    thrown = err;
+  }
+  check('400 不重试', calls, 1);
+  check('400 归一成 502', thrown?.status, 502);
+  check('保留服务商原始状态码', thrown?.providerStatus, 400);
+}
+
+const serverSrc = readFileSync(new URL('../server/index.js', import.meta.url), 'utf8');
+const localSrc = read('local-api.js');
+const swSrc = read('sw.js');
+ok('服务器模式用同一套重试', /from '\.\.\/public\/ai-retry\.js'/.test(serverSrc) && /fetchProvider\(/.test(serverSrc));
+ok('纯手机模式用同一套重试', /from '\.\/ai-retry\.js'/.test(localSrc) && /fetchProvider\(/.test(localSrc));
+ok('离线缓存里有 ai-retry.js', /'\/ai-retry\.js'/.test(swSrc));
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

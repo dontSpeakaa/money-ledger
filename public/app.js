@@ -9,9 +9,9 @@ import {
   monthKeyOf,
   runTool,
   setTripStore,
-} from './ai-tools.js?v=12';
-import { AI_PROVIDERS } from './ai-providers.js?v=12';
-import { parseSwVersion, versionState } from './version.js?v=12';
+} from './ai-tools.js?v=13';
+import { AI_PROVIDERS } from './ai-providers.js?v=13';
+import { parseSwVersion, versionState } from './version.js?v=13';
 
 // 版本号来自页面上的 ?v=，和 sw.js 的缓存名是同一个数字。
 const ASSET_VERSION = Number(new URL(import.meta.url).searchParams.get('v')) || 0;
@@ -43,7 +43,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=12').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=13').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -131,7 +131,9 @@ async function api(path, { method = 'GET', body, raw } = {}) {
       return data;
     } catch (err) {
       if (err.status === 401 && state.view) showAuth();
-      throw new Error(err.message || '本地操作失败');
+      const e = new Error(err.message || '本地操作失败');
+      e.status = err.status;
+      throw e;
     }
   }
 
@@ -151,7 +153,9 @@ async function api(path, { method = 'GET', body, raw } = {}) {
   }
   if (!res.ok) {
     if (res.status === 401 && state.view) showAuth();
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    const err = new Error(data.error || `请求失败 (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -763,7 +767,9 @@ function chatMessageHtml(m) {
   const cta =
     m.cta === 'settings'
       ? '<button class="btn ghost block" data-goto="settings" style="margin-top:8px">去设置 AI 接口</button>'
-      : '';
+      : m.retryable
+        ? '<button class="btn ghost block" data-retry-turn style="margin-top:8px">再试一次</button>'
+        : '';
   return `<div class="msg ai"><div class="bubble">${markdownLite(m.content)}${cta}</div>${receipts}${cards}</div>`;
 }
 
@@ -1186,6 +1192,18 @@ async function sendChat(text) {
       });
       return;
     }
+    await performTurn();
+  } finally {
+    chatBusy = false;
+    saveChat();
+    renderChat();
+    render();
+  }
+}
+
+/** 跑一轮对话并把结果写进 chatLog；限流时留一个「再试一次」按钮。 */
+async function performTurn() {
+  try {
     const reply = await runChatTurn();
     chatLog.push(reply);
     if (reply.mutated) {
@@ -1193,7 +1211,24 @@ async function sendChat(text) {
       await reloadMonth();
     }
   } catch (err) {
-    chatLog.push({ role: 'assistant', content: `出错了：${err.message}` });
+    const limited = err.status === 429;
+    chatLog.push({
+      role: 'assistant',
+      content: limited ? err.message : `出错了：${err.message}`,
+      retryable: limited,
+    });
+  }
+}
+
+/** 点「再试一次」：去掉那条限流提示，重发上一句（用户的原话还在 chatLog 里）。 */
+async function retryChatTurn() {
+  if (chatBusy) return;
+  while (chatLog.length && chatLog[chatLog.length - 1].retryable) chatLog.pop();
+  chatBusy = true;
+  saveChat();
+  renderChat();
+  try {
+    await performTurn();
   } finally {
     chatBusy = false;
     saveChat();
@@ -1220,6 +1255,7 @@ $('#btn-chat-send').onclick = () => sendChat($('#chat-input').value);
 $('#chat-log').addEventListener('click', (e) => {
   const suggest = e.target.closest('[data-suggest]');
   if (suggest) return sendChat(suggest.dataset.suggest);
+  if (e.target.closest('[data-retry-turn]')) return retryChatTurn();
   const cmp = e.target.closest('[data-compare-month]');
   if (cmp) {
     return openTxSheet({
