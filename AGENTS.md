@@ -75,6 +75,14 @@ npm run make-icons # 重新生成 PWA 图标
   429 原样透传给前端，前端据此在气泡上给「再试一次」，其余错误归一成 502。
   别在 server/local 里各自写 fetch，否则两边提示会走偏。
 - 日期沿用全项目的 UTC 口径（`toISOString().slice(0,10)`），别在 AI 层单独换成本地时区。
+- `record_transaction` 是唯一写入口，必须容错（模型经常不按 schema 来）：
+  - 账户不存在就 `create_account` 建出来再记（App 里没有手动加账户的入口）；账户名是分类名时不建。
+  - `direction` 走 `normalizeDirection`，中文「收入 / 入账 / 到账」也算 income，不能静默当支出。
+  - `items` 传成单个对象、或参数平铺在顶层，都要认。
+  - 记账失败时 `summary` 里必须带原因；前端 `withFailureNotice` 会在「一笔都没写进去」时补一行
+    ⚠️，别指望模型自己承认失败。
+- 工具里的「本月 / 今天」一律用 `ctx.today`（提示词里那个日期），不要用 `new Date()`，
+  否则跨月那几天提示词和工具算的不是同一个月。
 
 ## 语音输入的约定
 
