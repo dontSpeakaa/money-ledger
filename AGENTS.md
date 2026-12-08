@@ -49,6 +49,9 @@ npm run make-icons # 重新生成 PWA 图标
 - `public/ai-providers.js` — 设置页「选服务商」的免费 / 收费清单（`AI_PROVIDERS`）。
   纯数据，每项必须有 `name / base_url / model / note / key_url`，`ai-test` 会校验字段齐全、
   地址是 https。**只收 OpenAI 兼容且支持 function calling 的接口**，否则记不了账。
+- `public/chat-guard.js` — `withFailureNotice`：模型说「记好了」但这一轮没写进账本时补一行 ⚠️。
+  单独成模块是为了能被 `ai-test` 直接测；新增「声称已记账」的说法就加进 `CLAIMED_DONE`，
+  别让用户看着「记好了」却在明细里找不到。
 - `public/version.js` — `parseSwVersion`（从 sw.js 源码读版本号）、`versionState`
   （当前 vs 仓库最新 → `current / stale / ahead / unknown`）。纯函数，设置页和测试共用。
 - `scripts/ai-test.mjs` — AI 工具 + 配置接口测试。只有「服务商 HTTP 响应」是 stub
@@ -81,6 +84,10 @@ npm run make-icons # 重新生成 PWA 图标
   - `items` 传成单个对象、或参数平铺在顶层，都要认。
   - 记账失败时 `summary` 里必须带原因；前端 `withFailureNotice` 会在「一笔都没写进去」时补一行
     ⚠️，别指望模型自己承认失败。
+  - 短句「猫粮363 工商」是主用法：模型常把账户名一起塞进 `note`，`splitAccountHint` 从末尾认出
+    工商 / 建行 / 招行 / 微信 / 支付宝 等账户名并挪进 `account`，`stripTrailingAmount` 去掉重复的
+    金额，`note` 只留「猫粮」。空账本的第一笔也按这个提示建账户，不要多垫一个「现金」。
+  - 银行简称走 `accountKey` 归一（「工行」「工商银行」都算「工商」），免得同一张卡建出两个账户。
 - 工具里的「本月 / 今天」一律用 `ctx.today`（提示词里那个日期），不要用 `new Date()`，
   否则跨月那几天提示词和工具算的不是同一个月。
 

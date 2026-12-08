@@ -351,6 +351,9 @@ export function buildSystemPrompt({ accounts = [], categories = [], today } = {}
     '13. 用户说行程结束（「旅游结束了」「我回来了」）时调用 end_trip，把卡上的总额念出来。',
     '14. 用户问「这趟旅游花了多少」时调用 trip_report；只念重点，别再列一遍流水。',
     '15. 与记账无关的问题简短回答即可。',
+    '16. 用户常常只说半句，比如「猫粮363 工商」「打车28微信」：前头的词是花在什么上（放进 note，越短越好），数字是金额，',
+    '    最后那个词是账户（工商 / 建行 / 招行 / 微信 / 支付宝 / 现金 / 信用卡……），填进 account，别写进 note。',
+    '    这类短句直接记，别追问分类细节，按上面的分类表挑最接近的。',
   ].join('\n');
 }
 
@@ -368,7 +371,41 @@ const isSubsequence = (needle, hay) => {
   return false;
 };
 
-/** 按名字找账户：精确 → 包含 → 中文简称（「招行」→「招商银行」）。 */
+// 银行简称归一：「工行」「工商银行」都算「工商」，免得同一张卡建出两个账户。
+const ACCOUNT_ALIAS = {
+  工行: '工商',
+  工商银行: '工商',
+  建行: '建设',
+  建设银行: '建设',
+  农行: '农业',
+  农业银行: '农业',
+  中行: '中国银行',
+  交行: '交通',
+  交通银行: '交通',
+  招行: '招商',
+  招商银行: '招商',
+  邮储: '邮储',
+  邮储银行: '邮储',
+  邮政: '邮储',
+  中信银行: '中信',
+  浦发银行: '浦发',
+  民生银行: '民生',
+  兴业银行: '兴业',
+  光大银行: '光大',
+  平安银行: '平安',
+  华夏银行: '华夏',
+  广发银行: '广发',
+  北京银行: '北京',
+  上海银行: '上海',
+};
+
+function accountKey(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return '';
+  return ACCOUNT_ALIAS[n] || n.replace(/(银行|储蓄卡|信用卡|卡)$/, '') || n;
+}
+
+/** 按名字找账户：精确 → 包含 → 银行简称 → 中文简称（「招行」→「招商银行」）。 */
 export function pickAccount(accounts, name) {
   const list = accounts || [];
   const fallback = () => list.find((a) => !a.archived) || list[0] || null;
@@ -382,6 +419,16 @@ export function pickAccount(accounts, name) {
     return n.includes(needle) || needle.includes(n);
   });
   if (partial) return partial;
+  const key = accountKey(needle);
+  if (key) {
+    const byKey = list.find((a) => accountKey(a.name) === key);
+    if (byKey) return byKey;
+    const loose = list.find((a) => {
+      const k = accountKey(a.name);
+      return k.length >= 2 && (k.includes(key) || key.includes(k));
+    });
+    if (loose) return loose;
+  }
   if (needle.length >= 2) {
     return list.find((a) => isSubsequence(needle, a.name.toLowerCase())) || null;
   }
@@ -419,43 +466,87 @@ function normalizeItems(args) {
   return args.amount !== undefined ? [args] : [];
 }
 
+// 「猫粮363 工商」这种短句，模型常把账户名一起塞进 note。长的排前面，先匹配「工商银行」再匹配「工商」。
+const ACCOUNT_HINTS = [
+  '工商银行', '建设银行', '农业银行', '中国银行', '交通银行', '招商银行', '邮储银行',
+  '中信银行', '浦发银行', '民生银行', '兴业银行', '光大银行', '平安银行', '华夏银行',
+  '广发银行', '北京银行', '上海银行', '信用卡', '支付宝', '微信', '花呗', '白条',
+  '京东', '现金', '工行', '建行', '农行', '中行', '交行', '招行', '邮储', '邮政',
+  '工商', '建设', '农业', '交通', '招商', '中信', '浦发', '民生', '兴业', '光大',
+  '平安', '华夏', '广发',
+].sort((a, b) => b.length - a.length);
+
+/** 从 note 末尾认账户名：「猫粮 工商」→ note「猫粮」+ account「工商」。 */
+function splitAccountHint(note) {
+  const text = String(note || '').trim();
+  if (!text) return { note: '', account: '' };
+  const hint = ACCOUNT_HINTS.find((h) => text.endsWith(h));
+  if (!hint || text === hint) return { note: text, account: '' };
+  return { note: text.slice(0, text.length - hint.length).replace(/[\s,，、:：]+$/, ''), account: hint };
+}
+
+/** 「猫粮363」里的金额已经在 amount 上了，note 里别重复。 */
+function stripTrailingAmount(note, amount) {
+  const text = String(note || '').trim();
+  const m = text.match(/^(.*?)[\s¥$]*(\d+(?:\.\d+)?)\s*(?:元|块|圆)?$/);
+  if (!m || !m[1]) return text;
+  const tail = Number(m[2]);
+  if (!Number.isFinite(tail) || Math.abs(tail - Math.abs(amount)) > 0.005) return text;
+  return m[1].replace(/[\s,，、:：]+$/, '') || text;
+}
+
 async function recordTransaction(args, call, today) {
   const items = normalizeItems(args);
   if (!items.length) return { ok: false, summary: '没有收到要记的账' };
 
   let accounts = await fetchAccounts(call);
   const created = [];
-  // App 里没有手动加账户的入口，账本空着时先垫一个「现金」，别让第一笔就记不上。
+  const done = [];
+  const failed = [];
+  let categoryNames = null;
+  const isCategory = async (name) => {
+    if (!categoryNames) {
+      const res = await call('/api/categories');
+      categoryNames = new Set((res.categories || []).map((c) => String(c.name).toLowerCase()));
+    }
+    return categoryNames.has(String(name).toLowerCase());
+  };
+  const usableName = async (name) =>
+    name.length >= 2 && name.length <= 20 && !(await isCategory(name));
+
+  // App 里没有手动加账户的入口，账本空着时得自己建：优先用用户说的账户，没提才垫「现金」。
   if (!accounts.length) {
-    const boot = await createAccount({ name: '现金', type: 'cash' }, call);
-    if (boot.ok) created.push('现金');
+    const hint =
+      items
+        .map((i) => String(i?.account || '').trim() || splitAccountHint(i?.note).account)
+        .find(Boolean) || '现金';
+    const name = (await usableName(hint)) ? hint : '现金';
+    const boot = await createAccount({ name, type: guessAccountType(name) }, call);
+    if (boot.ok) created.push(name);
     accounts = await fetchAccounts(call);
   }
   if (!accounts.length) return { ok: false, summary: '账本里还没有账户，建「现金」也没成功' };
 
-  const done = [];
-  const failed = [];
-  let categoryNames = null;
-
   for (const raw of items) {
-    const amount = Number(String(raw?.amount ?? '').replace(/[,\s¥$]/g, ''));
+    const amount = Number(String(raw?.amount ?? '').replace(/[,\s¥$元块圆]/g, ''));
     if (!Number.isFinite(amount) || amount === 0) {
       failed.push({ note: raw?.note || '', reason: '金额无效' });
       continue;
     }
     const direction = normalizeDirection(raw.direction);
-    const wanted = String(raw.account || '').trim();
+    let note = String(raw.note || '').trim();
+    let wanted = String(raw.account || '').trim();
+    if (!wanted) {
+      const hint = splitAccountHint(note);
+      wanted = hint.account;
+      note = hint.note;
+    }
+    note = stripTrailingAmount(note, amount);
 
     let account = pickAccount(accounts, wanted);
     if (!account && wanted) {
       // 账户名不是分类名、长度也像个账户，就直接建出来（「公积金」「社保」这类）。
-      if (!categoryNames) {
-        const res = await call('/api/categories');
-        categoryNames = new Set((res.categories || []).map((c) => String(c.name).toLowerCase()));
-      }
-      const usable =
-        wanted.length >= 2 && wanted.length <= 20 && !categoryNames.has(wanted.toLowerCase());
-      if (usable) {
+      if (await usableName(wanted)) {
         const made = await createAccount({ name: wanted, type: guessAccountType(wanted) }, call);
         if (made.ok) {
           created.push(wanted);
@@ -468,7 +559,6 @@ async function recordTransaction(args, call, today) {
 
     const category =
       String(raw.category || '').trim() || (direction === 'income' ? '其他收入' : '其他支出');
-    const note = String(raw.note || '').trim();
     const date = normalizeDate(raw.date, today);
     const signed = direction === 'income' ? round2(amount) : round2(-amount);
     try {

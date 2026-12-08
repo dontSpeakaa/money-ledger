@@ -9,9 +9,10 @@ import {
   monthKeyOf,
   runTool,
   setTripStore,
-} from './ai-tools.js?v=14';
-import { AI_PROVIDERS } from './ai-providers.js?v=14';
-import { parseSwVersion, versionState } from './version.js?v=14';
+} from './ai-tools.js?v=15';
+import { AI_PROVIDERS } from './ai-providers.js?v=15';
+import { parseSwVersion, versionState } from './version.js?v=15';
+import { withFailureNotice } from './chat-guard.js?v=15';
 
 // 版本号来自页面上的 ?v=，和 sw.js 的缓存名是同一个数字。
 const ASSET_VERSION = Number(new URL(import.meta.url).searchParams.get('v')) || 0;
@@ -43,7 +44,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=14').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=15').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {
@@ -1179,27 +1180,6 @@ async function runChatTurn() {
     cards,
     mutated,
   };
-}
-
-/**
- * 模型经常在工具失败时照样回「记好了」。这里不指望它自觉：
- * 只要这一轮一笔都没写进去，又出现了「记好了」这类话，就在回复后面补一行，
- * 免得用户以为记上了、明细里却什么都没有。
- */
-const CLAIMED_DONE = /记好了|已记|记上了|记下了|记进|入账成功|记录成功|加进去了/;
-
-function withFailureNotice(content, actions, mutated) {
-  if (mutated) return content;
-  const text = String(content);
-  if (text.includes('⚠️')) return content;
-  const failed = (actions || []).filter((a) => a.ok === false);
-  if (failed.length) {
-    return `${text}\n\n⚠️ 这次没有写进账本：${failed.map((a) => a.summary).join('；')}`;
-  }
-  if (CLAIMED_DONE.test(text)) {
-    return `${text}\n\n⚠️ 我这边没查到刚写进去的记录，明细里可能看不到这笔。要是没记上，把金额再说一遍，我重记。`;
-  }
-  return content;
 }
 
 async function sendChat(text) {
