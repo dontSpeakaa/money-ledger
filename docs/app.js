@@ -9,9 +9,9 @@ import {
   monthKeyOf,
   runTool,
   setTripStore,
-} from './ai-tools.js?v=14';
-import { AI_PROVIDERS } from './ai-providers.js?v=14';
-import { parseSwVersion, versionState } from './version.js?v=14';
+} from './ai-tools.js?v=15';
+import { AI_PROVIDERS } from './ai-providers.js?v=15';
+import { parseSwVersion, versionState } from './version.js?v=15';
 
 // 版本号来自页面上的 ?v=，和 sw.js 的缓存名是同一个数字。
 const ASSET_VERSION = Number(new URL(import.meta.url).searchParams.get('v')) || 0;
@@ -43,7 +43,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // 本地模式的后端要等用到才 import，但那次 import 是一次网络往返。
 // 这里在脚本一加载就把它启动起来，和后面的启动流程并行，省掉一段串行等待。
 const localApiReady = LOCAL_MODE
-  ? import('./local-api.js?v=14').then((m) => m.createLocalApi(m.idbDriver()))
+  ? import('./local-api.js?v=15').then((m) => m.createLocalApi(m.idbDriver()))
   : null;
 
 const state = {

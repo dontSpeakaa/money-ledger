@@ -977,5 +977,94 @@ console.log('== 15. 「公积金入账」记不上：自动建账户 + 方向容
   ok('回执带原因', bad.summary.includes('金额无效'));
 }
 
+console.log('== 16. 短句记账：「猫粮363 工商」 ==');
+{
+  const fresh = createLocalApi(memoryDriver());
+  const call2 = (path, opts) => fresh.handle(path, opts);
+  await call2('/api/setup', { method: 'POST', body: { username: 'me', password: 'secret123' } });
+
+  // 模型最理想的输出：account 填好了
+  const ideal = await runTool(
+    'record_transaction',
+    { items: [{ amount: 363, direction: 'expense', category: '宠物', note: '猫粮', account: '工商' }] },
+    call2,
+    { today: TODAY },
+  );
+  ok('理想输出能记上', ideal.ok && ideal.items[0].amount === -363);
+  check('建了「工商」账户', (await call2('/api/accounts')).accounts.map((a) => a.name), ['工商']);
+  check('「工商」按储蓄卡建', (await call2('/api/accounts')).accounts[0].type, 'bank');
+
+  // 模型偷懒：account 没填，整句塞进 note
+  const sloppy = await runTool(
+    'record_transaction',
+    { items: [{ amount: 88, direction: 'expense', category: '餐饮', note: '午饭88 微信' }] },
+    call2,
+    { today: TODAY },
+  );
+  ok('note 里带账户名也能认', sloppy.ok && sloppy.items[0].account === '微信');
+  check('note 里不留金额和账户名', sloppy.items[0].note, '午饭');
+  check('微信按 wechat 建', (await call2('/api/accounts')).accounts.find((a) => a.name === '微信').type, 'wechat');
+
+  // 账户名和 note 粘在一起、没空格
+  const glued = await runTool(
+    'record_transaction',
+    { items: [{ amount: 363, direction: 'expense', category: '宠物', note: '猫粮363 工商' }] },
+    call2,
+    { today: TODAY },
+  );
+  check('粘连的 note 只剩「猫粮」', glued.items[0].note, '猫粮');
+  check('还是记在「工商」上', glued.items[0].account, '工商');
+
+  // 「工商」要能命中已有的「工商银行」，不能建出第二个账户
+  const bank = await runTool(
+    'record_transaction',
+    { items: [{ amount: 20, direction: 'expense', category: '餐饮', note: '咖啡', account: '工商' }] },
+    call2,
+    { today: TODAY },
+  );
+  const names = (await call2('/api/accounts')).accounts.map((a) => a.name);
+  check('没有重复建账户', names.filter((n) => n.includes('工商')).length, 1);
+  check('余额累加到同一账户', (await call2('/api/accounts')).accounts.find((a) => a.name === '工商').balance, -746);
+
+  // 金额带单位
+  const unit = await runTool(
+    'record_transaction',
+    { items: [{ amount: '363元', direction: 'expense', category: '宠物', note: '猫粮', account: '工商' }] },
+    call2,
+    { today: TODAY },
+  );
+  ok('「363元」认成 363', unit.ok && unit.items[0].amount === -363);
+
+  // 别名（工行 / 招行）也认得
+  check('「工行」命中工商', pickAccount(await call2('/api/accounts').then((r) => r.accounts), '工行').name, '工商');
+  check(
+    '「招行」能新建招商',
+    (await runTool(
+      'record_transaction',
+      { items: [{ amount: 5, direction: 'expense', category: '餐饮', note: '水', account: '招行' }] },
+      call2,
+      { today: TODAY },
+    )).items[0].account,
+    '招行',
+  );
+
+  // 提示词要教会模型这种句式
+  const prompt = buildSystemPrompt({ accounts: [], categories: [], today: TODAY });
+  ok('提示词带短句例子', prompt.includes('猫粮363 工商') && prompt.includes('account'));
+
+  // 空账本的第一笔就是这种短句：直接按 note 里的账户建，不要多垫一个「现金」
+  const blank = createLocalApi(memoryDriver());
+  const call3 = (path, opts) => blank.handle(path, opts);
+  await call3('/api/setup', { method: 'POST', body: { username: 'me', password: 'secret123' } });
+  const first = await runTool(
+    'record_transaction',
+    { items: [{ amount: 363, direction: 'expense', category: '宠物', note: '猫粮363 工商' }] },
+    call3,
+    { today: TODAY },
+  );
+  check('空账本只建「工商」', (await call3('/api/accounts')).accounts.map((a) => a.name), ['工商']);
+  ok('第一笔记在「工商」上', first.ok && first.items[0].account === '工商' && first.items[0].note === '猫粮');
+}
+
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);
