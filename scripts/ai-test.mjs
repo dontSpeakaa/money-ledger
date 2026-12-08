@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { AI_PROVIDERS } from '../public/ai-providers.js';
 import { createLocalApi, memoryDriver } from '../public/local-api.js';
+import { withFailureNotice } from '../public/chat-guard.js';
 import { parseSwVersion, versionState } from '../public/version.js';
 import {
   MAX_ATTEMPTS,
@@ -1064,6 +1065,29 @@ console.log('== 16. 短句记账：「猫粮363 工商」 ==');
   );
   check('空账本只建「工商」', (await call3('/api/accounts')).accounts.map((a) => a.name), ['工商']);
   ok('第一笔记在「工商」上', first.ok && first.items[0].account === '工商' && first.items[0].note === '猫粮');
+}
+
+console.log('== 17. 模型说「记好了」但没写进账本 ==');
+{
+  const warn = '⚠️ 我这边没查到刚写进去的记录';
+  // 一笔没写、也没调工具：必须补一句警告，不能让用户以为记上了
+  ok('没调工具就说记好了 → 补警告', withFailureNotice('记好了，猫粮 363，宠物，工商。').includes(warn));
+  ok('「已经帮您记录」也算声称成功', withFailureNotice('已经帮您记录到宠物分类了').includes(warn));
+  ok('「已为您记上」也算', withFailureNotice('已为您记上，工商卡支出 363').includes(warn));
+  ok('「记好啦」也算', withFailureNotice('记好啦～').includes(warn));
+  ok('「已入账」也算', withFailureNotice('已入账 363 元').includes(warn));
+
+  // 真的写进去了就别多嘴
+  ok('写进去了不加警告', withFailureNotice('记好了', [], true) === '记好了');
+  ok('纯回答不加警告', withFailureNotice('今天花了 363 元，都在宠物上。').includes('⚠️') === false);
+  ok('问句不加警告', withFailureNotice('这 363 是宠物还是日用？').includes('⚠️') === false);
+  ok('汇总里出现「没有记录」不误报', withFailureNotice('本月已经没有记录了。').includes('⚠️') === false);
+  ok('模型自己承认没记上就不补', withFailureNotice('没记上，麻烦再说一次金额。').includes('⚠️') === false);
+
+  // 工具报错：带原因，而不是含糊的「记好了」
+  const failed = withFailureNotice('记好了', [{ ok: false, summary: '没听清金额，这笔没记。' }], false);
+  ok('工具失败时带原因', failed.includes('这次没有写进账本') && failed.includes('没听清金额'));
+  ok('已经有 ⚠️ 就不重复加', withFailureNotice('⚠️ 没记上', [{ ok: false, summary: 'x' }], false).match(/⚠️/g).length === 1);
 }
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);

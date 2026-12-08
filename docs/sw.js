@@ -9,6 +9,7 @@ const SHELL = [
   'ai-providers.js?v=15',
   'version.js?v=15',
   'local-api.js?v=15',
+  'chat-guard.js?v=15',
   'ai-retry.js',
   'manifest.webmanifest',
   'icons/icon.svg',
