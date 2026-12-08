@@ -25,6 +25,7 @@ import {
   compareSpending,
   listTrips,
   normalizeDate,
+  normalizeDirection,
   pickAccount,
   runTool,
   setTripStore,
@@ -140,15 +141,6 @@ check(
   listed.transactions.map((t) => t.account_name).sort(),
   ['微信', '招商银行', '招商银行'],
 );
-
-const unknownAccount = await runTool(
-  'record_transaction',
-  { items: [{ amount: 9, direction: 'expense', category: '餐饮', account: '花呗' }] },
-  call,
-  { today: TODAY },
-);
-check('不存在的账户不记', unknownAccount.ok, false);
-check('并给出原因', unknownAccount.failed[0].reason.includes('花呗'), true);
 
 const noAmount = await runTool(
   'record_transaction',
@@ -889,6 +881,101 @@ const swSrc = read('sw.js');
 ok('服务器模式用同一套重试', /from '\.\.\/public\/ai-retry\.js'/.test(serverSrc) && /fetchProvider\(/.test(serverSrc));
 ok('纯手机模式用同一套重试', /from '\.\/ai-retry\.js'/.test(localSrc) && /fetchProvider\(/.test(localSrc));
 ok('离线缓存里有 ai-retry.js', /'\/ai-retry\.js'/.test(swSrc));
+
+console.log('== 15. 「公积金入账」记不上：自动建账户 + 方向容错 ==');
+{
+  const fresh = createLocalApi(memoryDriver());
+  const call2 = (path, opts) => fresh.handle(path, opts);
+  await call2('/api/setup', { method: 'POST', body: { username: 'me', password: 'secret123' } });
+
+  // 账本一个账户都没有时，第一笔也得记上（App 里没有手动加账户的入口）
+  const first = await runTool(
+    'record_transaction',
+    { items: [{ amount: 38, direction: 'expense', category: '餐饮', note: '午饭' }] },
+    call2,
+    { today: TODAY },
+  );
+  check('空账本第一笔也记上', first.items.length, 1);
+  check(
+    '自动垫了一个现金账户',
+    (await call2('/api/accounts')).accounts.map((a) => a.name),
+    ['现金'],
+  );
+
+  // 核心场景：账本里没有「公积金」，说一句「公积金入账 3000」
+  const fund = await runTool(
+    'record_transaction',
+    {
+      items: [
+        { amount: 3000, direction: 'income', category: '其他收入', note: '公积金入账', account: '公积金' },
+      ],
+    },
+    call2,
+    { today: TODAY },
+  );
+  ok('公积金这笔记上了', fund.ok && fund.items[0].account === '公积金');
+  ok('回执说明顺手建了账户', fund.summary.includes('公积金'));
+  const nov = await call2('/api/transactions?month=2026-11');
+  ok(
+    '明细里能看到这笔',
+    nov.transactions.some((t) => t.amount === 3000 && t.account_name === '公积金'),
+  );
+  const fundAcc = (await call2('/api/accounts')).accounts.find((a) => a.name === '公积金');
+  check('公积金余额 3000', fundAcc.balance, 3000);
+  check('公积金按 other 类型建', fundAcc.type, 'other');
+
+  // 模型把 direction 写成中文，不能静默记成支出
+  check('「收入」认成 income', normalizeDirection('收入'), 'income');
+  check('「入账」认成 income', normalizeDirection('入账'), 'income');
+  check('「支出」认成 expense', normalizeDirection('支出'), 'expense');
+  check('空值兜底 expense', normalizeDirection(''), 'expense');
+  const cn = await runTool(
+    'record_transaction',
+    { items: [{ amount: 500, direction: '收入', category: '其他收入', account: '公积金' }] },
+    call2,
+    { today: TODAY },
+  );
+  check('中文「收入」记成 +500', cn.items[0].amount, 500);
+
+  // items 传成单个对象、或干脆平铺在参数上
+  const single = await runTool(
+    'record_transaction',
+    { items: { amount: 60, direction: 'expense', category: '餐饮' } },
+    call2,
+    { today: TODAY },
+  );
+  check('items 是对象也能记', single.items.length, 1);
+  const flat = await runTool(
+    'record_transaction',
+    { amount: 100, direction: 'income', category: '其他收入' },
+    call2,
+    { today: TODAY },
+  );
+  check('参数平铺也能记', flat.items.length, 1);
+
+  // 账户名其实是分类名时，不该建出同名账户
+  const cat = await runTool(
+    'record_transaction',
+    { items: [{ amount: 30, direction: 'expense', category: '餐饮', account: '餐饮' }] },
+    call2,
+    { today: TODAY },
+  );
+  ok(
+    '不会建出叫「餐饮」的账户',
+    !(await call2('/api/accounts')).accounts.some((a) => a.name === '餐饮'),
+  );
+  ok('这笔仍记上了', cat.ok);
+
+  // 真的记不上时，回执里要带原因，前端才能显示成 ⚠️
+  const bad = await runTool(
+    'record_transaction',
+    { items: [{ amount: 0, direction: 'income', account: '公积金' }] },
+    call2,
+    { today: TODAY },
+  );
+  check('金额 0 记不上', bad.ok, false);
+  ok('回执带原因', bad.summary.includes('金额无效'));
+}
 
 console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

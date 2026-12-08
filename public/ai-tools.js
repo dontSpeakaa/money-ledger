@@ -284,12 +284,12 @@ export function normalizeDate(value, today = isoToday()) {
   return today;
 }
 
-function normalizeMonth(value) {
+function normalizeMonth(value, fallback = isoMonth()) {
   const s = String(value ?? '').trim();
   if (/^\d{4}-\d{2}$/.test(s)) return s;
   const m = s.match(/^(\d{4})[-/](\d{1,2})$/);
   if (m) return `${m[1]}-${pad2(m[2])}`;
-  return isoMonth();
+  return fallback;
 }
 
 /** 系统提示词：带上当天日期、账户和分类，模型才能把话记对分类。 */
@@ -336,19 +336,21 @@ export function buildSystemPrompt({ accounts = [], categories = [], today } = {}
     '',
     '## 规则',
     '1. 用户描述消费或收入时，直接调用 record_transaction 记账，不要反问（只有缺金额时才问）。',
-    '2. amount 一律正数，用 direction 区分 expense / income；一句话里有多笔就一次传多笔。',
+    '2. amount 一律正数，direction 只能是 expense 或 income（英文）；一句话里有多笔就一次传多笔。',
     '3. category 必须从上面同方向的分类里选最接近的一个；实在不合适才用「其他支出」/「其他收入」。',
     '4. 用户问今天 / 某天的收支，先调用 get_daily_summary，照返回的数字回答，不要编造。',
-    '5. 用户说某个账户里有多少钱（余额），用 update_account 的 balance 校准，不要记成收入或支出。',
-    '6. 用户提到还不存在的账户，先用 create_account 建好再记账。',
+    '5. 只有用户说「账户里现在有多少 / 余额是 X」时才用 update_account 的 balance 校准。',
+    '   用户说「入账 / 到账 / 打进 / 发了 / 收到 / 报销下来了」都是钱进来了，要记成 income，不要用 update_account。',
+    '6. 用户提到还不存在的账户（公积金、社保、某张卡……）就直接 create_account 建好再记账，不要反问——App 里没有手动加账户的地方。',
     '7. 删除账户或流水前，必须先问一句确认。',
     '8. 记完账用一两句话确认：分类、金额、账户。不要输出 JSON，不要复述规则。',
-    '9. 用户问「这个月怎么花多了」「哪里花超了」时调用 analyze_spending，照返回的数字说，不要自己编原因。',
-    '10. 用户说「复盘」「总结一下」时调用 month_review；只念卡上的重点，别再列一遍流水。',
-    '11. 用户说要去旅游 / 出差 / 回老家（「这周六去云南」「我出去玩了」）时调用 start_trip；没说结束日期就别填 end。',
-    '12. 用户说行程结束（「旅游结束了」「我回来了」）时调用 end_trip，把卡上的总额念出来。',
-    '13. 用户问「这趟旅游花了多少」时调用 trip_report；只念重点，别再列一遍流水。',
-    '14. 与记账无关的问题简短回答即可。',
+    '9. 工具返回 ok:false（没记上）时必须如实说没成功、原因是什么，绝对不能说「记好了」。',
+    '10. 用户问「这个月怎么花多了」「哪里花超了」时调用 analyze_spending，照返回的数字说，不要自己编原因。',
+    '11. 用户说「复盘」「总结一下」时调用 month_review；只念卡上的重点，别再列一遍流水。',
+    '12. 用户说要去旅游 / 出差 / 回老家（「这周六去云南」「我出去玩了」）时调用 start_trip；没说结束日期就别填 end。',
+    '13. 用户说行程结束（「旅游结束了」「我回来了」）时调用 end_trip，把卡上的总额念出来。',
+    '14. 用户问「这趟旅游花了多少」时调用 trip_report；只念重点，别再列一遍流水。',
+    '15. 与记账无关的问题简短回答即可。',
   ].join('\n');
 }
 
@@ -386,58 +388,124 @@ export function pickAccount(accounts, name) {
   return null;
 }
 
-async function recordTransaction(args, call, today) {
-  const items = Array.isArray(args.items) ? args.items : [];
-  if (!items.length) return { ok: false, summary: '没有收到要记的账' };
-  const accounts = await fetchAccounts(call);
-  if (!accounts.length) {
-    return { ok: false, summary: '账本里还没有账户，请先用 create_account 建一个（例如「现金」）' };
+/** 模型偶尔把 direction 写成中文（「收入」「入账」），不能静默当成支出。 */
+export function normalizeDirection(value, fallback = 'expense') {
+  const v = String(value ?? '').trim().toLowerCase();
+  if (!v) return fallback;
+  if (['income', '收入', '入账', '到账', '进账', '收款', '收到'].some((w) => v.includes(w))) {
+    return 'income';
   }
+  if (['expense', '支出', '花费', '消费', '付款'].some((w) => v.includes(w))) return 'expense';
+  return fallback;
+}
+
+/** 名字像账户就按名字猜类型，猜不出来算储蓄卡。 */
+function guessAccountType(name) {
+  const n = String(name || '');
+  if (/信用卡/.test(n)) return 'credit';
+  if (/支付宝/.test(n)) return 'alipay';
+  if (/微信/.test(n)) return 'wechat';
+  if (/现金|钱包/.test(n)) return 'cash';
+  if (/贷款|欠款|花呗|白条/.test(n)) return 'loan';
+  if (/基金|股票|证券|理财|投资/.test(n)) return 'investment';
+  if (/公积金|社保|医保|保险/.test(n)) return 'other';
+  return 'bank';
+}
+
+/** 模型可能把 items 传成单个对象，也可能干脆平铺在 args 上。 */
+function normalizeItems(args) {
+  if (Array.isArray(args.items)) return args.items.filter((i) => i && typeof i === 'object');
+  if (args.items && typeof args.items === 'object') return [args.items];
+  return args.amount !== undefined ? [args] : [];
+}
+
+async function recordTransaction(args, call, today) {
+  const items = normalizeItems(args);
+  if (!items.length) return { ok: false, summary: '没有收到要记的账' };
+
+  let accounts = await fetchAccounts(call);
+  const created = [];
+  // App 里没有手动加账户的入口，账本空着时先垫一个「现金」，别让第一笔就记不上。
+  if (!accounts.length) {
+    const boot = await createAccount({ name: '现金', type: 'cash' }, call);
+    if (boot.ok) created.push('现金');
+    accounts = await fetchAccounts(call);
+  }
+  if (!accounts.length) return { ok: false, summary: '账本里还没有账户，建「现金」也没成功' };
+
   const done = [];
   const failed = [];
+  let categoryNames = null;
+
   for (const raw of items) {
     const amount = Number(String(raw?.amount ?? '').replace(/[,\s¥$]/g, ''));
     if (!Number.isFinite(amount) || amount === 0) {
       failed.push({ note: raw?.note || '', reason: '金额无效' });
       continue;
     }
-    const direction = raw.direction === 'income' ? 'income' : 'expense';
-    const account = pickAccount(accounts, raw.account);
-    if (!account) {
-      failed.push({ note: raw.note || '', reason: `找不到账户「${raw.account || ''}」` });
-      continue;
+    const direction = normalizeDirection(raw.direction);
+    const wanted = String(raw.account || '').trim();
+
+    let account = pickAccount(accounts, wanted);
+    if (!account && wanted) {
+      // 账户名不是分类名、长度也像个账户，就直接建出来（「公积金」「社保」这类）。
+      if (!categoryNames) {
+        const res = await call('/api/categories');
+        categoryNames = new Set((res.categories || []).map((c) => String(c.name).toLowerCase()));
+      }
+      const usable =
+        wanted.length >= 2 && wanted.length <= 20 && !categoryNames.has(wanted.toLowerCase());
+      if (usable) {
+        const made = await createAccount({ name: wanted, type: guessAccountType(wanted) }, call);
+        if (made.ok) {
+          created.push(wanted);
+          accounts = await fetchAccounts(call);
+          account = pickAccount(accounts, wanted);
+        }
+      }
     }
+    if (!account) account = pickAccount(accounts, '');
+
     const category =
       String(raw.category || '').trim() || (direction === 'income' ? '其他收入' : '其他支出');
     const note = String(raw.note || '').trim();
     const date = normalizeDate(raw.date, today);
     const signed = direction === 'income' ? round2(amount) : round2(-amount);
-    const res = await call('/api/transactions', {
-      method: 'POST',
-      body: { account_id: account.id, amount: signed, category, note, date },
-    });
-    done.push({
-      id: res.id,
-      date,
-      category,
-      amount: signed,
-      note,
-      account: account.name,
-    });
+    try {
+      const res = await call('/api/transactions', {
+        method: 'POST',
+        body: { account_id: account.id, amount: signed, category, note, date },
+      });
+      done.push({
+        id: res.id,
+        date,
+        category,
+        amount: signed,
+        note,
+        account: account.name,
+      });
+    } catch (err) {
+      failed.push({ note, reason: err.message || '写入失败' });
+    }
   }
+
   const parts = done.map((d) => `${d.category} ${fmtSigned(d.amount)}（${d.account}）`);
   const trip = findActiveTrip(today);
   const inTrip =
     trip && done.some((d) => d.date >= trip.start && d.date <= (trip.end || today));
+  const newAccounts = created.length ? `；顺手建了账户「${created.join('」「')}」` : '';
   const summary = done.length
-    ? `已记 ${done.length} 笔：${parts.join('、')}${inTrip ? `（已算进「${trip.name}」之旅）` : ''}`
+    ? `已记 ${done.length} 笔：${parts.join('、')}${newAccounts}${inTrip ? `（已算进「${trip.name}」之旅）` : ''}`
     : '没有记成功';
   return {
     ok: done.length > 0,
-    mutated: done.length > 0,
-    summary: failed.length ? `${summary}；${failed.length} 笔没记上` : summary,
+    mutated: done.length > 0 || created.length > 0,
+    summary: failed.length
+      ? `${summary}；${failed.length} 笔没记上（${failed.map((f) => f.reason).join('、')}）`
+      : summary,
     items: done,
     failed,
+    created_accounts: created,
   };
 }
 
@@ -479,8 +547,8 @@ async function getDailySummary(args, call, today) {
   };
 }
 
-async function getMonthSummary(args, call) {
-  const month = normalizeMonth(args.month);
+async function getMonthSummary(args, call, today) {
+  const month = normalizeMonth(args.month, today.slice(0, 7));
   const s = await call(`/api/summary?month=${month}`);
   const top = (s.by_category || [])
     .slice()
@@ -499,8 +567,8 @@ async function getMonthSummary(args, call) {
   };
 }
 
-async function listTransactions(args, call) {
-  const month = normalizeMonth(args.month);
+async function listTransactions(args, call, today) {
+  const month = normalizeMonth(args.month, today.slice(0, 7));
   const params = new URLSearchParams({ month, limit: String(Number(args.limit) || 50) });
   if (args.keyword) params.set('q', String(args.keyword));
   if (args.category) params.set('category', String(args.category));
@@ -930,7 +998,7 @@ async function monthRows(call, month) {
 }
 
 async function analyzeSpending(args, call, today) {
-  const month = normalizeMonth(args.month);
+  const month = normalizeMonth(args.month, today.slice(0, 7));
   const previousMonth = shiftMonthKey(month, -1);
   const throughDay = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth(month);
   const [current, previous] = await Promise.all([
@@ -986,7 +1054,7 @@ async function analyzeSpending(args, call, today) {
 }
 
 async function monthReview(args, call, today) {
-  const month = normalizeMonth(args.month);
+  const month = normalizeMonth(args.month, today.slice(0, 7));
   const previousMonth = shiftMonthKey(month, -1);
   const throughDay = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth(month);
   const [transactions, previous] = await Promise.all([
@@ -1144,9 +1212,9 @@ export async function runTool(name, args = {}, call, ctx = {}) {
       case 'get_daily_summary':
         return await getDailySummary(a, call, today);
       case 'get_month_summary':
-        return await getMonthSummary(a, call);
+        return await getMonthSummary(a, call, today);
       case 'list_transactions':
-        return await listTransactions(a, call);
+        return await listTransactions(a, call, today);
       case 'analyze_spending':
         return await analyzeSpending(a, call, today);
       case 'month_review':
